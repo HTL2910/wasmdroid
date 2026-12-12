@@ -27,7 +27,8 @@ import { Readable } from "node:stream";
 import worker, { roomOf, shareRefusal } from "../worker/worker.mjs";
 import { Room, STALL_MS } from "../worker/share-room.mjs";
 import { fileBucket } from "../worker/file-bucket.mjs";
-import { DEFAULT_DEVICES_PATH, DEVICE_ID_RE, deleteDevice, getDevice, loadDevices, upsertDevice, validateDeviceId, validateProxyUrl } from "./devices.mjs";
+import { ANTIDETECT_PRESETS } from "./antidetect.mjs";
+import { DEFAULT_DEVICES_PATH, DEVICE_ID_RE, deleteDevice, getDevice, loadDevices, randomizeDeviceFingerprint, upsertDevice, validateDeviceId, validateProxyUrl } from "./devices.mjs";
 import { dialViaProxy } from "./proxy-dialer.mjs";
 import { acceptWisp } from "./wisp.mjs";
 
@@ -241,7 +242,25 @@ export function serveLocal({ site, sets, image, port = 8497, bucket, relayLog, d
 		if (!isLocalApiRequest(req)) {
 			return reply(res, 403, JSON.stringify({ ok: false, error: "forbidden" }) + "\n", "application/json");
 		}
+		const crossHeaders = {
+			"cross-origin-resource-policy": "cross-origin",
+			...(req.headers.origin ? { "access-control-allow-origin": req.headers.origin, vary: "Origin" } : {}),
+		};
+		if (req.method === "OPTIONS") {
+			return reply(res, 204, undefined, "text/plain; charset=utf-8", {
+				...crossHeaders,
+				"access-control-allow-methods": "GET, HEAD, POST, DELETE, OPTIONS",
+				"access-control-allow-headers": "content-type",
+			});
+		}
 		try {
+			if (pathname === "/api/antidetect/presets") {
+				if (req.method === "GET" || req.method === "HEAD") {
+					return reply(res, 200, req.method === "HEAD" ? undefined : JSON.stringify({ ok: true, presets: ANTIDETECT_PRESETS }) + "\n", "application/json", crossHeaders);
+				}
+				return reply(res, 405, JSON.stringify({ ok: false, error: "method not allowed" }) + "\n", "application/json", { allow: "GET, HEAD" });
+			}
+
 			if (pathname === "/api/devices") {
 				if (req.method === "GET" || req.method === "HEAD") {
 					const devices = loadDevices(devicesFile);
@@ -253,6 +272,39 @@ export function serveLocal({ site, sets, image, port = 8497, bucket, relayLog, d
 					return reply(res, 200, JSON.stringify({ ok: true, device }) + "\n", "application/json");
 				}
 				return reply(res, 405, JSON.stringify({ ok: false, error: "method not allowed" }) + "\n", "application/json", { allow: "GET, HEAD, POST" });
+			}
+
+			const antidetectMatch = /^\/api\/devices\/([^/]+)\/antidetect$/.exec(pathname);
+			if (antidetectMatch) {
+				if (req.method !== "GET" && req.method !== "HEAD") {
+					return reply(res, 405, JSON.stringify({ ok: false, error: "method not allowed" }) + "\n", "application/json", { allow: "GET, HEAD" });
+				}
+				const id = validateDeviceId(decodeURIComponent(antidetectMatch[1]));
+				const device = getDevice(id, devicesFile);
+				if (!device) {
+					return reply(res, 404, req.method === "HEAD" ? undefined : JSON.stringify({ ok: false, error: "device not found" }) + "\n", "application/json", crossHeaders);
+				}
+				return reply(
+					res,
+					200,
+					req.method === "HEAD" ? undefined : JSON.stringify({ ok: true, id: device.id, timezone: device.timezone, mac: device.mac, antidetect: device.antidetect }) + "\n",
+					"application/json",
+					crossHeaders,
+				);
+			}
+
+			const randomizeMatch = /^\/api\/devices\/([^/]+)\/randomize-fingerprint$/.exec(pathname);
+			if (randomizeMatch) {
+				if (req.method !== "POST") {
+					return reply(res, 405, JSON.stringify({ ok: false, error: "method not allowed" }) + "\n", "application/json", { allow: "POST" });
+				}
+				const id = validateDeviceId(decodeURIComponent(randomizeMatch[1]));
+				const body = await readJsonBody(req);
+				const device = randomizeDeviceFingerprint(id, body, devicesFile);
+				if (!device) {
+					return reply(res, 404, JSON.stringify({ ok: false, error: "device not found" }) + "\n", "application/json", crossHeaders);
+				}
+				return reply(res, 200, JSON.stringify({ ok: true, device }) + "\n", "application/json", crossHeaders);
 			}
 
 			const rotateMatch = /^\/api\/devices\/([^/]+)\/rotate-ip$/.exec(pathname);
@@ -544,7 +596,7 @@ export function serveLocal({ site, sets, image, port = 8497, bucket, relayLog, d
 				return;
 			}
 			if (url.pathname === "/fleet" || url.pathname === "/fleet.html") return sendFleet(req, res);
-			if (url.pathname === "/api/devices" || url.pathname.startsWith("/api/devices/")) return await handleDevicesApi(req, res, url.pathname);
+			if (url.pathname === "/api/antidetect/presets" || url.pathname === "/api/devices" || url.pathname.startsWith("/api/devices/")) return await handleDevicesApi(req, res, url.pathname);
 			if (url.pathname.startsWith("/share/")) return await sharePlain(req, res, port);
 			if (url.pathname === "/session" || url.pathname.startsWith("/lineage/") || url.pathname.startsWith("/files/")) return await sendWorker(req, res, url);
 			sendStatic(req, res, url.pathname);

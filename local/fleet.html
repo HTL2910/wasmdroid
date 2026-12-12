@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>wasmdroid Fleet</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f8cff'/%3E%3Crect x='9' y='5' width='14' height='22' rx='3' fill='%230b0f17'/%3E%3C/svg%3E">
 <style>
   :root {
     --bg: #0a0d14;
@@ -64,6 +65,9 @@
   .pill.master { color: #bfdbfe; border-color: rgba(79,140,255,0.65); background: rgba(79,140,255,0.2); }
   .pill.synced { color: #bbf7d0; border-color: rgba(34,197,94,0.45); background: rgba(34,197,94,0.12); }
   .pill.solo { color: #94a3b8; border-color: rgba(148,163,184,0.3); background: rgba(148,163,184,0.08); }
+  .pill.stealth { color: #a7f3d0; border-color: rgba(16,185,129,0.45); background: rgba(16,185,129,0.12); }
+  .pill.stealth-off { color: #fca5a5; border-color: rgba(239,68,68,0.4); background: rgba(239,68,68,0.1); }
+  .pill.fp-meta { max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
   .mode-switch {
     display: inline-flex;
     background: var(--bg);
@@ -205,6 +209,22 @@
   .check { display: flex; align-items: center; justify-content: flex-start; gap: 7px; font-size: 12px; color: var(--text); cursor: pointer; text-align: left; }
   .check input[type=checkbox] { flex: 0 0 auto; width: auto; margin: 0; }
   .check code { white-space: nowrap; overflow-wrap: normal; }
+  .fp-preview {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 8px 10px;
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--muted);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 2px 8px;
+  }
+  .fp-preview .k { color: var(--muted); }
+  .fp-preview .v { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fp-preview .empty-fp { grid-column: 1 / -1; color: var(--muted); font-style: italic; }
   .form-actions { display: flex; gap: 8px; margin-top: 12px; }
   #toast {
     margin-top: 10px;
@@ -334,6 +354,8 @@
   <input type="text" id="bc-input" placeholder="Text to type or shell command (e.g. getprop ro.product.model)">
   <button type="button" id="btn-bc-text">Type Text</button>
   <button type="button" id="btn-bc-shell">Run Shell</button>
+  <button type="button" id="btn-bc-antidetect">Apply Antidetect</button>
+  <button type="button" id="btn-bc-audit">Audit Stealth</button>
   <button type="button" class="ok" id="btn-bc-ip">Check IPs</button>
 </div>
 <div class="broadcast-log-wrap" id="bc-log-wrap">
@@ -400,6 +422,26 @@
             <option value="UTC"></option>
           </datalist>
         </div>
+        <div class="field">
+          <label for="f-preset">Device Preset</label>
+          <select id="f-preset">
+            <option value="">Auto by ID</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="f-locale">Locale</label>
+          <input id="f-locale" type="text" list="locale-list" placeholder="en-US">
+          <datalist id="locale-list">
+            <option value="en-US"></option>
+            <option value="en-GB"></option>
+            <option value="vi-VN"></option>
+            <option value="ja-JP"></option>
+            <option value="de-DE"></option>
+            <option value="fr-FR"></option>
+            <option value="ko-KR"></option>
+            <option value="es-ES"></option>
+          </datalist>
+        </div>
         <div class="field full checks">
           <label class="check">
             <input id="f-strict" type="checkbox">
@@ -413,6 +455,20 @@
             <input id="f-instant-anim" type="checkbox" checked>
             Instant Animations (<code>anim=0</code>)
           </label>
+          <label class="check">
+            <input id="f-antidetect-enabled" type="checkbox" checked>
+            Antidetect Identity Spoof
+          </label>
+          <label class="check">
+            <input id="f-hide-root" type="checkbox" checked>
+            Hide Root / ADB / Emulator Props
+          </label>
+        </div>
+        <div class="field full">
+          <label>Fingerprint Preview</label>
+          <div id="f-fp-preview" class="fp-preview">
+            <span class="empty-fp">Generated on Save</span>
+          </div>
         </div>
       </div>
       <div class="form-actions">
@@ -440,7 +496,9 @@
 
   /** @type {Array<any>} */
   let devices = [];
-  /** @type {Map<string, { state: "idle" | "queued" | "running", timer?: number, launchAt?: number, iframe?: HTMLIFrameElement, origin?: string }>} */
+  /** @type {Array<any>} */
+  let antidetectPresets = [];
+  /** @type {Map<string, { state: "idle" | "queued" | "running", timer?: number, launchAt?: number, iframe?: HTMLIFrameElement, origin?: string, loaded?: boolean }>} */
   const runtime = new Map();
   let focusedId = null;
   let syncMode = "individual"; // "individual" | "sync"
@@ -478,6 +536,11 @@
     if (rt?.origin) return rt.origin;
     const dev = devices.find((d) => d.id === id);
     return dev ? phoneOriginFor(dev) : location.origin;
+  }
+
+  function postToPhone(id, rt, msg) {
+    if (!rt?.loaded || !rt.iframe?.contentWindow) return;
+    rt.iframe.contentWindow.postMessage(msg, originOf(id, rt));
   }
 
   function presentFor(id) {
@@ -541,12 +604,10 @@
         pill.className = `pill ${role.toLowerCase()}`;
       }
       const rt = runtime.get(dev.id);
-      if (rt?.iframe?.contentWindow) {
-        rt.iframe.contentWindow.postMessage(
-          { type: "wasmdroid:sync-role", emit: syncMode === "sync" && dev.id === focusedId && syncedIds.has(dev.id) },
-          originOf(dev.id, rt),
-        );
-      }
+      postToPhone(dev.id, rt, {
+        type: "wasmdroid:sync-role",
+        emit: syncMode === "sync" && dev.id === focusedId && syncedIds.has(dev.id),
+      });
     }
     updateBroadcastTarget();
   }
@@ -569,9 +630,7 @@
       }
       const card = document.querySelector(`[data-card="${CSS.escape(dev.id)}"]`);
       if (card) card.classList.toggle("focused", dev.id === focusedId);
-      if (rt?.iframe?.contentWindow) {
-        rt.iframe.contentWindow.postMessage({ type: "wasmdroid:present", mode }, originOf(dev.id, rt));
-      }
+      postToPhone(dev.id, rt, { type: "wasmdroid:present", mode });
     }
     syncRoles();
   }
@@ -659,6 +718,53 @@
     return data;
   }
 
+  function renderPresetSelect(selectedValue) {
+    const sel = $("f-preset");
+    if (!sel) return;
+    const prev = selectedValue !== undefined ? selectedValue : sel.value;
+    const opts = ['<option value="">Auto by ID</option>'];
+    const seen = new Set([""]);
+    for (const p of antidetectPresets) {
+      if (!p || typeof p.id !== "string") continue;
+      seen.add(p.id);
+      const baseLabel = p.label || [p.brand, p.model].filter(Boolean).join(" ") || p.id;
+      const text = p.buildId && !String(baseLabel).includes(p.buildId)
+        ? `${baseLabel} (${p.buildId})`
+        : String(baseLabel);
+      opts.push(`<option value="${escapeHtml(p.id)}">${escapeHtml(text)}</option>`);
+    }
+    if (prev && !seen.has(prev)) {
+      opts.push(`<option value="${escapeHtml(prev)}">${escapeHtml(prev)}</option>`);
+    }
+    sel.innerHTML = opts.join("");
+    sel.value = prev || "";
+  }
+
+  function renderFpPreview(ad) {
+    const box = $("f-fp-preview");
+    if (!box) return;
+    if (!ad || typeof ad !== "object") {
+      box.innerHTML = '<span class="empty-fp">Generated on Save</span>';
+      return;
+    }
+    box.innerHTML = `
+      <span class="k">model</span><span class="v">${escapeHtml(ad.model || "-")}</span>
+      <span class="k">androidId</span><span class="v">${escapeHtml(ad.androidId || "-")}</span>
+      <span class="k">imei</span><span class="v">${escapeHtml(ad.imei || "-")}</span>
+      <span class="k">carrier</span><span class="v">${escapeHtml(ad.carrier || "-")}</span>
+    `;
+  }
+
+  async function loadPresets() {
+    try {
+      const data = await api("/api/antidetect/presets");
+      antidetectPresets = Array.isArray(data.presets) ? data.presets : [];
+      renderPresetSelect();
+    } catch {
+      // Keep "Auto by ID" fallback if presets endpoint is unavailable
+    }
+  }
+
   async function loadFleet() {
     try {
       const data = await api("/api/devices");
@@ -688,6 +794,12 @@
     $("f-strict").checked = !!dev.strictProxy;
     $("f-perf").checked = dev.snapshots === false;
     $("f-instant-anim").checked = dev.anim === false;
+    const ad = dev.antidetect || null;
+    renderPresetSelect(ad?.preset || "");
+    $("f-locale").value = ad?.locale || "";
+    $("f-antidetect-enabled").checked = ad ? ad.enabled !== false : true;
+    $("f-hide-root").checked = ad ? ad.hideRootEmu !== false : true;
+    renderFpPreview(ad);
     $("form-title").textContent = `Edit Device: ${dev.id}`;
   }
 
@@ -698,6 +810,11 @@
     $("f-cpus").value = "4";
     $("f-perf").checked = false;
     $("f-instant-anim").checked = true;
+    renderPresetSelect("");
+    $("f-locale").value = "";
+    $("f-antidetect-enabled").checked = true;
+    $("f-hide-root").checked = true;
+    renderFpPreview(null);
     $("form-title").textContent = "Add / Edit Device";
   }
 
@@ -752,6 +869,17 @@
       // Keep a proxy value the user is typing across re-renders.
       const typing = head.querySelector("input[data-proxy-input]");
       const typed = typing && document.activeElement === typing ? typing.value : null;
+      const ad = dev.antidetect || null;
+      const stealthOn = ad ? ad.enabled !== false : true;
+      const fpModel = ad?.model || ad?.preset || "";
+      const fpAid = ad?.androidId ? String(ad.androidId).slice(0, 8) : "";
+      const fpImeiTail = ad?.imei ? String(ad.imei).slice(-6) : "";
+      const fpCarrier = ad?.carrier || "";
+      const fpTooltip = ad
+        ? `model=${ad.model || "?"} | aid=${ad.androidId || "?"} | imei=${ad.imei || "?"} | carrier=${ad.carrier || "?"} | locale=${ad.locale || "?"}`
+        : "Antidetect profile pending";
+      const fpCompact = [fpAid ? `aid:${fpAid}` : "", fpImeiTail ? `imei:…${fpImeiTail}` : "", fpCarrier].filter(Boolean).join(" · ");
+
       head.innerHTML = `
         <div class="card-title-row">
           <div class="card-title">
@@ -770,6 +898,9 @@
         <div class="meta-row">
           <span class="pill">${escapeHtml(dev.res)}p · ${escapeHtml(dev.memoryMiB)} MiB · ${escapeHtml(dev.cpus)} vCPU</span>
           <span class="pill">${escapeHtml(dev.mac)}</span>
+          <span class="pill ${stealthOn ? "stealth" : "stealth-off"}" title="${escapeHtml(fpTooltip)}">${stealthOn ? "stealth" : "stealth-off"}</span>
+          ${fpModel ? `<span class="pill fp-meta" title="${escapeHtml(fpTooltip)}">${escapeHtml(fpModel)}</span>` : ""}
+          ${fpCompact ? `<span class="pill fp-meta" title="${escapeHtml(fpTooltip)}">${escapeHtml(fpCompact)}</span>` : ""}
           ${dev.snapshots === false ? '<span class="pill">perf</span>' : ""}
           ${dev.anim === false ? '<span class="pill">anim=0</span>' : ""}
           ${dev.timezone ? `<span class="pill">${escapeHtml(dev.timezone)}</span>` : ""}
@@ -785,6 +916,7 @@
                <button type="button" data-action="stop" data-id="${escapeHtml(dev.id)}">Stop</button>`
             : `<button type="button" class="ok" data-action="launch" data-id="${escapeHtml(dev.id)}">${state === "queued" ? "Launch Now" : "Launch"}</button>`}
           <button type="button" data-action="edit" data-id="${escapeHtml(dev.id)}">Edit</button>
+          <button type="button" data-action="new-fp" data-id="${escapeHtml(dev.id)}" title="Randomize hardware and identity fingerprint">New FP</button>
           <a class="button" href="${escapeHtml(buildPhoneUrl(dev))}" target="_blank" rel="noopener" style="text-decoration:none;display:inline-flex;align-items:center;border:1px solid var(--border);background:var(--panel);color:var(--text);padding:6px 10px;border-radius:6px;font-size:12px;">Open Tab</a>
           <button type="button" class="danger" data-action="delete" data-id="${escapeHtml(dev.id)}">Delete</button>
         </div>
@@ -804,8 +936,12 @@
           iframe.title = `Device ${dev.id}`;
           iframe.allow = "cross-origin-isolated";
           rt.origin = phoneOriginFor(dev);
+          rt.loaded = false;
+          iframe.addEventListener("load", () => {
+            rt.loaded = true;
+            syncPresentModes();
+          });
           iframe.src = buildPhoneUrl(dev);
-          iframe.addEventListener("load", () => syncPresentModes());
           rt.iframe = iframe;
           wrap.replaceChildren(iframe);
         }
@@ -872,6 +1008,31 @@
       } catch (err) {
         toast(err.message, "err");
       }
+    } else if (action === "new-fp") {
+      try {
+        const r = await api(`/api/devices/${encodeURIComponent(id)}/randomize-fingerprint`, {
+          method: "POST",
+          body: JSON.stringify({}),
+        });
+        const ad = r.device?.antidetect;
+        toast(`New FP for ${id}: ${ad?.model || "?"} · IMEI ${ad?.imei || "?"} · AID ${ad?.androidId || "?"}`, "ok");
+        await loadFleet();
+        const updated = devices.find((d) => d.id === id) || r.device;
+        const rt = runtime.get(id);
+        if (rt?.state === "running" && updated?.antidetect) {
+          postToPhone(id, rt, {
+            type: "wasmdroid:antidetect-apply",
+            id: `fp-${Date.now()}`,
+            antidetect: updated.antidetect,
+            timezone: updated.timezone,
+          });
+        }
+        if ($("f-id").value.trim() === id && updated) {
+          fillForm(updated);
+        }
+      } catch (err) {
+        toast(err.message, "err");
+      }
     }
   });
 
@@ -891,6 +1052,8 @@
 
   $("device-form").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const preset = $("f-preset").value.trim();
+    const locale = $("f-locale").value.trim();
     const payload = {
       id: $("f-id").value.trim(),
       name: $("f-name").value.trim() || $("f-id").value.trim(),
@@ -902,11 +1065,19 @@
       snapshots: !$("f-perf").checked,
       anim: !$("f-instant-anim").checked,
       timezone: $("f-tz").value.trim(),
+      antidetect: {
+        enabled: $("f-antidetect-enabled").checked,
+        hideRootEmu: $("f-hide-root").checked,
+        ...(preset ? { preset } : {}),
+        ...(locale ? { locale } : {}),
+      },
     };
     try {
-      await api("/api/devices", { method: "POST", body: JSON.stringify(payload) });
+      const saved = await api("/api/devices", { method: "POST", body: JSON.stringify(payload) });
       toast(`Saved ${payload.id}`, "ok");
       await loadFleet();
+      const dev = saved?.device || devices.find((d) => d.id === payload.id);
+      if (dev) fillForm(dev);
     } catch (err) {
       toast(err.message, "err");
     }
@@ -922,8 +1093,8 @@
   function dispatchSyncApply(ids, event) {
     for (const id of ids) {
       const rt = runtime.get(id);
-      if (rt?.state === "running" && rt.iframe?.contentWindow) {
-        rt.iframe.contentWindow.postMessage({ type: "wasmdroid:sync-apply", event }, originOf(id, rt));
+      if (rt?.state === "running") {
+        postToPhone(id, rt, { type: "wasmdroid:sync-apply", event });
       }
     }
   }
@@ -934,8 +1105,8 @@
     const reqId = `bc-${Date.now()}`;
     for (const id of targets) {
       const rt = runtime.get(id);
-      if (rt?.state === "running" && rt.iframe?.contentWindow) {
-        rt.iframe.contentWindow.postMessage({ type: "wasmdroid:sync-exec", id: reqId, ...payload }, originOf(id, rt));
+      if (rt?.state === "running") {
+        postToPhone(id, rt, { type: "wasmdroid:sync-exec", id: reqId, ...payload });
       }
     }
   }
@@ -966,6 +1137,14 @@
       const tag = sourceId || "?";
       const out = (d.ok ? d.stdout : d.stderr || d.stdout).trim();
       appendBroadcastLog(`[${tag}] ${d.ok ? (out || "(ok)") : `ERR: ${out || "failed"}`}`);
+    } else if (d.type === "wasmdroid:antidetect-result") {
+      const tag = sourceId || "?";
+      const summary = typeof d.summary === "string" ? d.summary.trim() : "";
+      appendBroadcastLog(
+        d.ok
+          ? `[${tag}] Antidetect OK: ${summary || "applied"}`
+          : `[${tag}] Antidetect ERR: ${summary || "failed"}`
+      );
     }
   });
 
@@ -988,6 +1167,25 @@
     const shell = $("bc-input").value.trim();
     if (!shell) return toast("Enter a shell command", "err");
     dispatchSyncExec({ shell });
+  });
+  $("btn-bc-antidetect").addEventListener("click", () => {
+    const targets = targetDeviceIds();
+    if (!targets.length) return toast("No running target phones", "err");
+    const reqId = `ad-${Date.now()}`;
+    let sent = 0;
+    for (const id of targets) {
+      const rt = runtime.get(id);
+      if (rt?.state === "running") {
+        postToPhone(id, rt, { type: "wasmdroid:antidetect-apply", id: reqId });
+        sent++;
+      }
+    }
+    if (sent) toast(`Applying antidetect on ${sent} phone(s)...`, "ok");
+  });
+  $("btn-bc-audit").addEventListener("click", () => {
+    dispatchSyncExec({
+      shell: 'echo "model=$(getprop ro.product.model) aid=$(settings get secure android_id) tz=$(getprop persist.sys.timezone) loc=$(getprop persist.sys.locale) carrier=$(getprop gsm.sim.operator.alpha) host=$(getprop net.hostname) imei=$(getprop persist.sys.antidetect.imei) root=$(settings get global adb_enabled)"',
+    });
   });
   $("btn-bc-ip").addEventListener("click", () => {
     dispatchSyncExec({ shell: "curl -s --max-time 6 https://api.ipify.org || wget -qO- https://api.ipify.org" });
@@ -1027,7 +1225,7 @@
     if (hasQueued) renderGrid();
   }, 500);
 
-  loadFleet();
+  Promise.allSettled([loadPresets(), loadFleet()]);
 })();
 </script>
 </body>

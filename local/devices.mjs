@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { macForSeed, normalizeAntidetect, randomSeed } from "./antidetect.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_DEVICES_PATH = path.resolve(HERE, "..", "local-data", "devices.json");
@@ -105,8 +106,9 @@ function normalizeDevice(input, existing = null) {
 	const createdAt = typeof existing?.createdAt === "string" && existing.createdAt
 		? existing.createdAt
 		: (typeof input.createdAt === "string" && input.createdAt ? input.createdAt : new Date().toISOString());
+	const antidetect = normalizeAntidetect(id, input.antidetect, existing?.antidetect ?? null);
 
-	return { id, name, res, memoryMiB, cpus, proxy, strictProxy, timezone, snapshots, anim, mac, createdAt };
+	return { id, name, res, memoryMiB, cpus, proxy, strictProxy, timezone, snapshots, anim, mac, antidetect, createdAt };
 }
 
 /** Loads all device profiles from `filePath` (returns `[]` if missing). */
@@ -159,4 +161,38 @@ export function deleteDevice(id, filePath = DEFAULT_DEVICES_PATH) {
 	if (next.length === devices.length) return false;
 	saveDevices(next, filePath);
 	return true;
+}
+
+/** Rotates a device's fingerprintSeed, regenerates its antidetect IDs and MAC, and persists it. */
+export function randomizeDeviceFingerprint(id, options = {}, filePath = DEFAULT_DEVICES_PATH) {
+	validateDeviceId(id);
+	if (options !== undefined && (options === null || typeof options !== "object" || Array.isArray(options))) {
+		throw badInput("Randomize options must be an object");
+	}
+	const opts = options ?? {};
+	const devices = loadDevices(filePath);
+	const idx = devices.findIndex((d) => d.id === id);
+	if (idx < 0) return null;
+	const existing = devices[idx];
+	let nextSeed = randomSeed();
+	while (nextSeed === existing.antidetect?.fingerprintSeed) {
+		nextSeed = randomSeed();
+	}
+	const adPatch = { fingerprintSeed: nextSeed };
+	if (opts.preset !== undefined) adPatch.preset = opts.preset;
+	if (opts.locale !== undefined) adPatch.locale = opts.locale;
+	if (opts.hideRootEmu !== undefined) adPatch.hideRootEmu = opts.hideRootEmu;
+	if (opts.enabled !== undefined) adPatch.enabled = opts.enabled;
+
+	const patch = {
+		id,
+		mac: macForSeed(id, nextSeed),
+		antidetect: adPatch,
+	};
+	if (opts.timezone !== undefined) patch.timezone = String(opts.timezone);
+
+	const next = normalizeDevice(patch, existing);
+	devices[idx] = next;
+	saveDevices(devices, filePath);
+	return next;
 }

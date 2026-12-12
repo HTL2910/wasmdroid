@@ -34,6 +34,53 @@ if (!existsSync(androidKernel)) throw new Error(`build-local-site: missing ${and
 const androidDistro = findFirst(DATA, /^android-[0-9a-f]{16}\.erofs$/, "android-<id>.erofs");
 const distroName = path.basename(androidDistro);
 
+function ensureStockRemap(stockAssetsDir, distroPath, dataDir) {
+	const entries = existsSync(stockAssetsDir) ? readdirSync(stockAssetsDir) : [];
+	const bundleName = entries.find((e) => /^android-(?!wterm-)[A-Za-z0-9_-]+\.js$/.test(e));
+	if (!bundleName) return;
+	const bundleText = readFileSync(path.join(stockAssetsDir, bundleName), "utf8");
+	if (!bundleText.includes(path.basename(distroPath))) return;
+	const distroStart = bundleText.indexOf("distro:{");
+	if (distroStart < 0) return;
+	const block = bundleText.slice(distroStart, distroStart + 120000);
+	const imageShaMatch = /imageSha256:[`"']([0-9a-f]{64})[`"']/.exec(block);
+	const frontMatch = /front:\{bytes:(\d+)/.exec(block);
+	const remapMatch = /remap:\{chunkSize:(\d+),served:\[([^\]]+)\]/.exec(block);
+	if (!remapMatch || !imageShaMatch || !frontMatch) {
+		throw new Error(`ensureStockRemap: failed to extract remap/imageSha256/front from ${bundleName}`);
+	}
+
+	const imageSha256 = imageShaMatch[1];
+	const front = Number(frontMatch[1]);
+	const chunkSize = Number(remapMatch[1]);
+	const served = remapMatch[2].split(",").map((s) => Number(s.trim()));
+	if (!served.length || !served.every(Number.isSafeInteger)) {
+		throw new Error(`ensureStockRemap: invalid served entries in ${bundleName}`);
+	}
+	const remapPath = `${distroPath}.remap.json`;
+
+	let needWrite = true;
+	if (existsSync(remapPath)) {
+		try {
+			const prev = JSON.parse(readFileSync(remapPath, "utf8"));
+			if (prev?.imageSha256 === imageSha256 && prev?.chunkSize === chunkSize && prev?.front === front) {
+				needWrite = false;
+			}
+		} catch {}
+	}
+	if (needWrite) {
+		writeFileSync(remapPath, JSON.stringify({ chunkSize, served, front, imageSha256 }) + "\n");
+	}
+
+	const idMatch = /imageId:[`"'](android-[\w.-]+)[`"']/.exec(block);
+	if (idMatch) {
+		writeFileSync(path.join(dataDir, "android.id"), `${idMatch[1]}\n`);
+	}
+	console.log(`Synced remap metadata (${served.length} chunks, imageSha256 ${imageSha256.slice(0, 12)}...)`);
+}
+
+ensureStockRemap(stockAssets, androidDistro, DATA);
+
 const tmpDistros = path.join(DATA, ".build-distros");
 rmSync(tmpDistros, { recursive: true, force: true });
 mkdirSync(tmpDistros, { recursive: true });
@@ -106,8 +153,55 @@ for (const f of [...keep]) {
 	if (/^distros\//.test(f)) keep.delete(f);
 }
 
+function sleepSync(ms) {
+	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function isRetryableFsErr(err) {
+	return err && (err.code === "EPERM" || err.code === "EBUSY" || err.code === "ENOTEMPTY" || err.code === "EACCES");
+}
+
+function withFsRetry(fn, attempts = 8, delayMs = 75) {
+	let lastErr;
+	for (let i = 0; i < attempts; i++) {
+		try {
+			return fn();
+		} catch (err) {
+			lastErr = err;
+			if (!isRetryableFsErr(err) || i === attempts - 1) throw err;
+			sleepSync(delayMs * (i + 1));
+		}
+	}
+	throw lastErr;
+}
+
+function swapDirectory(srcDir, targetDir) {
+	const oldDir = `${targetDir}.old`;
+	withFsRetry(() => rmSync(oldDir, { recursive: true, force: true }));
+	let movedOld = false;
+	if (existsSync(targetDir)) {
+		withFsRetry(() => renameSync(targetDir, oldDir));
+		movedOld = true;
+	}
+	try {
+		withFsRetry(() => renameSync(srcDir, targetDir));
+	} catch (err) {
+		if (movedOld && !existsSync(targetDir) && existsSync(oldDir)) {
+			try { withFsRetry(() => renameSync(oldDir, targetDir)); } catch {}
+		}
+		throw err;
+	}
+	if (movedOld) {
+		try {
+			withFsRetry(() => rmSync(oldDir, { recursive: true, force: true }));
+		} catch (err) {
+			console.warn(`build-local-site: deferred cleanup of ${oldDir} (${err.code || err.message})`);
+		}
+	}
+}
+
 const nextSite = `${OPT_SITE}.new`;
-rmSync(nextSite, { recursive: true, force: true });
+withFsRetry(() => rmSync(nextSite, { recursive: true, force: true }));
 mkdirSync(nextSite, { recursive: true });
 
 for (const f of keep) {
@@ -130,6 +224,5 @@ writeFileSync(
 		"/\n  Cache-Control: no-cache\n/index.html\n  Cache-Control: no-cache\n",
 );
 
-rmSync(OPT_SITE, { recursive: true, force: true });
-renameSync(nextSite, OPT_SITE);
+swapDirectory(nextSite, OPT_SITE);
 console.log(`Assembled ${keep.size} files + _android/unkernel.wasm + lineage/ into ${OPT_SITE}`);

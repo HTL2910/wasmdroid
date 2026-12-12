@@ -338,6 +338,10 @@
       <input type="checkbox" id="opt-jitv2" checked>
       JIT v2 (jitv2=1)
     </label>
+    <label class="inline" title="Auto-install default new-phone apps (Phone, Contacts, Messages, Camera, Music, Recorder, F-Droid) on launch">
+      <input type="checkbox" id="opt-starter-apps" checked>
+      Default Apps
+    </label>
     <button type="button" id="btn-fast-1080p" title="Switch all saved devices to fast 2.6s 1080p/2048MiB/4vCPU snapshot preset">Reset All to Fast 1080p</button>
     <button class="primary" id="btn-launch-all">Launch All (2.5s stagger)</button>
     <button id="btn-stop-all">Stop All</button>
@@ -356,6 +360,7 @@
   <button type="button" id="btn-bc-shell">Run Shell</button>
   <button type="button" id="btn-bc-antidetect">Apply Antidetect</button>
   <button type="button" id="btn-bc-audit">Audit Stealth</button>
+  <button type="button" class="ok" id="btn-bc-starter-apps" title="Install default new-phone apps (Phone, Contacts, Messages, Camera, Music, Recorder, F-Droid) onto target phones">Install Default Apps</button>
   <button type="button" class="ok" id="btn-bc-ip">Check IPs</button>
 </div>
 <div class="broadcast-log-wrap" id="bc-log-wrap">
@@ -493,6 +498,7 @@
   const inactiveSelect = $("inactive-mode");
   const jitv2Check = $("opt-jitv2");
   const isolateCheck = $("opt-isolate");
+  const starterAppsCheck = $("opt-starter-apps");
 
   /** @type {Array<any>} */
   let devices = [];
@@ -563,6 +569,7 @@
     p.set("anim", dev.anim === false ? "0" : "1");
     if (dev.timezone) p.set("tz", dev.timezone);
     if (jitv2Check.checked) p.set("jitv2", "1");
+    if (starterAppsCheck?.checked) p.set("starterApps", "1");
     p.set("present", presentFor(dev.id));
     return `${phoneOriginFor(dev)}/?${p.toString()}`;
   }
@@ -1145,6 +1152,14 @@
           ? `[${tag}] Antidetect OK: ${summary || "applied"}`
           : `[${tag}] Antidetect ERR: ${summary || "failed"}`
       );
+    } else if (d.type === "wasmdroid:starter-apps-result") {
+      const tag = sourceId || "?";
+      const summary = typeof d.summary === "string" ? d.summary.trim() : "";
+      appendBroadcastLog(
+        d.ok
+          ? `[${tag}] Default Apps OK: ${summary || "installed"}`
+          : `[${tag}] Default Apps ERR: ${summary || "failed"}`
+      );
     }
   });
 
@@ -1186,6 +1201,23 @@
     dispatchSyncExec({
       shell: 'echo "model=$(getprop ro.product.model) aid=$(settings get secure android_id) tz=$(getprop persist.sys.timezone) loc=$(getprop persist.sys.locale) carrier=$(getprop gsm.sim.operator.alpha) host=$(getprop net.hostname) imei=$(getprop persist.sys.antidetect.imei) root=$(settings get global adb_enabled)"',
     });
+  });
+  $("btn-bc-starter-apps").addEventListener("click", () => {
+    const targets = targetDeviceIds();
+    if (!targets.length) return toast("No running target phones", "err");
+    const reqId = `sa-${Date.now()}`;
+    let sent = 0;
+    for (const id of targets) {
+      const rt = runtime.get(id);
+      if (rt?.state === "running") {
+        postToPhone(id, rt, { type: "wasmdroid:starter-apps-install", id: reqId });
+        sent++;
+      }
+    }
+    if (sent) {
+      appendBroadcastLog(`[fleet] Installing default apps on ${targets.join(", ")}...`);
+      toast(`Installing default apps on ${sent} phone(s)...`, "ok");
+    }
   });
   $("btn-bc-ip").addEventListener("click", () => {
     dispatchSyncExec({ shell: "curl -s --max-time 6 https://api.ipify.org || wget -qO- https://api.ipify.org" });

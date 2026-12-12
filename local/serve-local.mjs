@@ -30,6 +30,7 @@ import { fileBucket } from "../worker/file-bucket.mjs";
 import { ANTIDETECT_PRESETS } from "./antidetect.mjs";
 import { DEFAULT_DEVICES_PATH, DEVICE_ID_RE, deleteDevice, getDevice, loadDevices, randomizeDeviceFingerprint, upsertDevice, validateDeviceId, validateProxyUrl } from "./devices.mjs";
 import { dialViaProxy } from "./proxy-dialer.mjs";
+import { DEFAULT_STARTER_DIR, ensureStarterApk, listStarterApps } from "./starter-apps.mjs";
 import { acceptWisp } from "./wisp.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -181,7 +182,7 @@ async function sharePlain(req, res, port) {
  *   bucket  the Worker's bucket instead of the default one over `sets` and `image`
  *   relayLog(text)  each relay stream's CONNECT or refusal
  */
-export function serveLocal({ site, sets, image, port = 8497, bucket, relayLog, devicesFile = process.env.DEVICES_FILE || DEFAULT_DEVICES_PATH } = {}) {
+export function serveLocal({ site, sets, image, port = 8497, bucket, relayLog, devicesFile = process.env.DEVICES_FILE || DEFAULT_DEVICES_PATH, starterAppsDir = process.env.STARTER_APPS_DIR || DEFAULT_STARTER_DIR } = {}) {
 	const SITE = path.resolve(site);
 	const env = { BUCKET: bucket ?? fileBucket(localFileFor(path.resolve(image), path.resolve(sets))), COOKIE_KEY };
 	const log = [];
@@ -353,6 +354,51 @@ export function serveLocal({ site, sets, image, port = 8497, bucket, relayLog, d
 		} catch (err) {
 			const status = err?.status ?? (err?.code === "EINVAL" ? 400 : 500);
 			return reply(res, status, JSON.stringify({ ok: false, error: err?.message ?? "error" }) + "\n", "application/json");
+		}
+	}
+
+	async function handleStarterAppsApi(req, res, pathname) {
+		if (!isLocalApiRequest(req)) {
+			return reply(res, 403, JSON.stringify({ ok: false, error: "forbidden" }) + "\n", "application/json");
+		}
+		const crossHeaders = {
+			"cross-origin-resource-policy": "cross-origin",
+			...(req.headers.origin ? { "access-control-allow-origin": req.headers.origin, vary: "Origin" } : {}),
+		};
+		if (req.method === "OPTIONS") {
+			return reply(res, 204, undefined, "text/plain; charset=utf-8", {
+				...crossHeaders,
+				"access-control-allow-methods": "GET, HEAD, OPTIONS",
+				"access-control-allow-headers": "content-type",
+			});
+		}
+		if (req.method !== "GET" && req.method !== "HEAD") {
+			return reply(res, 405, JSON.stringify({ ok: false, error: "method not allowed" }) + "\n", "application/json", { ...crossHeaders, allow: "GET, HEAD" });
+		}
+		try {
+			if (pathname === "/api/starter-apps") {
+				const apps = listStarterApps(starterAppsDir);
+				return reply(res, 200, req.method === "HEAD" ? undefined : JSON.stringify({ ok: true, apps }) + "\n", "application/json", crossHeaders);
+			}
+			const m = /^\/api\/starter-apps\/([^/]+)$/.exec(pathname);
+			if (!m) {
+				return reply(res, 404, JSON.stringify({ ok: false, error: "not found" }) + "\n", "application/json", crossHeaders);
+			}
+			const fileName = decodeURIComponent(m[1]);
+			const { filePath, size } = await ensureStarterApk(fileName, starterAppsDir);
+			res.writeHead(200, {
+				...ISOLATION,
+				...MARK,
+				...crossHeaders,
+				"content-type": "application/vnd.android.package-archive",
+				"content-length": size,
+				"cache-control": "public, max-age=3600",
+			});
+			if (req.method === "HEAD") return res.end();
+			createReadStream(filePath).pipe(res);
+		} catch (err) {
+			const status = err?.status ?? (err?.code === "EINVAL" ? 400 : 500);
+			return reply(res, status, req.method === "HEAD" ? undefined : JSON.stringify({ ok: false, error: err?.message ?? "error" }) + "\n", "application/json", crossHeaders);
 		}
 	}
 
@@ -596,6 +642,7 @@ export function serveLocal({ site, sets, image, port = 8497, bucket, relayLog, d
 				return;
 			}
 			if (url.pathname === "/fleet" || url.pathname === "/fleet.html") return sendFleet(req, res);
+			if (url.pathname === "/api/starter-apps" || url.pathname.startsWith("/api/starter-apps/")) return await handleStarterAppsApi(req, res, url.pathname);
 			if (url.pathname === "/api/antidetect/presets" || url.pathname === "/api/devices" || url.pathname.startsWith("/api/devices/")) return await handleDevicesApi(req, res, url.pathname);
 			if (url.pathname.startsWith("/share/")) return await sharePlain(req, res, port);
 			if (url.pathname === "/session" || url.pathname.startsWith("/lineage/") || url.pathname.startsWith("/files/")) return await sendWorker(req, res, url);

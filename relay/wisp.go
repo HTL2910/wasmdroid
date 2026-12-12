@@ -39,6 +39,7 @@ const (
 	closeUnreachable = 0x42
 	closeTimeout     = 0x43
 	closeRefused     = 0x44
+	closeBlocked     = 0x48
 
 	queueSize     = 128 // the packets a stream buffers towards its host; a TCP stream's credit
 	continueEvery = queueSize / 4
@@ -52,6 +53,8 @@ type Relay struct {
 	Origin string
 	// Refuse reports whether an address may not be reached; nil is defaultRefuse (tests allow loopback).
 	Refuse func(netip.Addr) bool
+	// Devices optionally configures per-device proxy routing on /wisp/<deviceId>/.
+	Devices *DeviceStore
 }
 
 func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
@@ -66,7 +69,41 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
-	if !strings.HasSuffix(req.URL.Path, "/") {
+	refuse := r.Refuse
+	if refuse == nil {
+		refuse = defaultRefuse
+	}
+	var dialFn func(context.Context, string, string, int) (net.Conn, error)
+	var strict bool
+	if r.Devices != nil {
+		devID, isDeviceRoute, ok := parseWispRoute(req.URL.Path)
+		if !ok {
+			http.NotFound(w, req)
+			return
+		}
+		if isDeviceRoute {
+			dev, found := r.Devices.Lookup(devID)
+			if !found {
+				http.NotFound(w, req)
+				return
+			}
+			strict = dev.Strict()
+			if dev.Proxy != "" {
+				var err error
+				dialFn, err = proxyDialer(dev.Proxy, refuse)
+				if err != nil {
+					if !strict {
+						http.Error(w, "Bad Gateway", http.StatusBadGateway)
+						return
+					}
+					// In strict mode, upgrade and fail closed on every stream with closeBlocked (0x48).
+					dialFn = func(context.Context, string, string, int) (net.Conn, error) {
+						return nil, errProxyBlocked
+					}
+				}
+			}
+		}
+	} else if !strings.HasSuffix(req.URL.Path, "/") {
 		http.NotFound(w, req)
 		return
 	}
@@ -75,12 +112,15 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	c.SetReadLimit(maxMessage)
-	refuse := r.Refuse
-	if refuse == nil {
-		refuse = defaultRefuse
-	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &session{c: c, ctx: ctx, streams: map[uint32]*stream{}, dialer: &net.Dialer{Timeout: dialTimeout, Control: control(refuse)}}
+	s := &session{
+		c:       c,
+		ctx:     ctx,
+		streams: map[uint32]*stream{},
+		dialer:  &net.Dialer{Timeout: dialTimeout, Control: control(refuse)},
+		dialFn:  dialFn,
+		strict:  strict,
+	}
 	s.run()
 	cancel()
 	s.closeAll()
@@ -91,6 +131,8 @@ type session struct {
 	c      *websocket.Conn
 	ctx    context.Context
 	dialer *net.Dialer
+	dialFn func(ctx context.Context, network, host string, port int) (net.Conn, error)
+	strict bool
 	mu     sync.Mutex
 	// guarded by mu
 	streams map[uint32]*stream
@@ -215,6 +257,14 @@ func (s *session) data(id uint32, p []byte) {
 }
 
 func (st *stream) open(host string, port int) {
+	if host == "" || len(host) > 255 || port < 1 || port > 65535 {
+		st.end(closeInvalid, true)
+		return
+	}
+	if st.s.strict && st.s.dialFn == nil {
+		st.end(closeBlocked, true)
+		return
+	}
 	network := "tcp"
 	if st.udp {
 		network = "udp"
@@ -227,10 +277,20 @@ func (st *stream) open(host string, port int) {
 		case <-ctx.Done():
 		}
 	}()
-	conn, err := st.s.dialer.DialContext(ctx, network, net.JoinHostPort(host, strconv.Itoa(port)))
+	var conn net.Conn
+	var err error
+	if st.s.dialFn != nil {
+		conn, err = st.s.dialFn(ctx, network, host, port)
+	} else {
+		conn, err = st.s.dialer.DialContext(ctx, network, net.JoinHostPort(host, strconv.Itoa(port)))
+	}
 	cancel()
 	if err != nil {
-		st.end(dialReason(err), true)
+		if st.s.strict || errors.Is(err, errProxyBlocked) {
+			st.end(closeBlocked, true)
+		} else {
+			st.end(dialReason(err), true)
+		}
 		return
 	}
 	st.mu.Lock()

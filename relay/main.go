@@ -55,6 +55,7 @@ var licenses string
 func main() {
 	port := flag.Int("port", defaultPort, "the port on 127.0.0.1 (1 to 65535)")
 	origin := flag.String("origin", defaultOrigin, "the one page origin whose WebSockets it takes")
+	devicesPath := flag.String("devices", "", "optional path to per-device routing JSON (devices.json)")
 	showLicenses := flag.Bool("licenses", false, "print the licenses of the relay and of the code built into it")
 	flag.Parse()
 	if *showLicenses {
@@ -66,6 +67,15 @@ func main() {
 		os.Exit(2)
 	}
 	o := normalizeOrigin(*origin)
+	var devices *DeviceStore
+	if *devicesPath != "" {
+		var err error
+		devices, err = LoadDevicesFile(*devicesPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "wasmdroid-relay: cannot load -devices %q: %v\n", *devicesPath, err)
+			os.Exit(2)
+		}
+	}
 	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(*port)))
 	if err != nil {
 		if addrInUse(err) {
@@ -77,7 +87,7 @@ func main() {
 	}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
-	os.Exit(run(ln, os.Stdout, &Relay{Origin: o}, *port, sig))
+	os.Exit(run(ln, os.Stdout, &Relay{Origin: o, Devices: devices}, *port, sig))
 }
 
 // run serves on ln until a signal comes, then prints sayStopped; it returns the exit status.

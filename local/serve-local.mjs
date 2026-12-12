@@ -27,9 +27,12 @@ import { Readable } from "node:stream";
 import worker, { roomOf, shareRefusal } from "../worker/worker.mjs";
 import { Room, STALL_MS } from "../worker/share-room.mjs";
 import { fileBucket } from "../worker/file-bucket.mjs";
+import { DEFAULT_DEVICES_PATH, DEVICE_ID_RE, deleteDevice, getDevice, loadDevices, upsertDevice, validateDeviceId, validateProxyUrl } from "./devices.mjs";
+import { dialViaProxy } from "./proxy-dialer.mjs";
 import { acceptWisp } from "./wisp.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+const FLEET_HTML = path.join(HERE, "fleet.html");
 const R = path.dirname(HERE);
 const V = process.env.V_DIR ? path.resolve(process.env.V_DIR) : path.join(R, "unkernel");
 let wsServer = null;
@@ -177,7 +180,7 @@ async function sharePlain(req, res, port) {
  *   bucket  the Worker's bucket instead of the default one over `sets` and `image`
  *   relayLog(text)  each relay stream's CONNECT or refusal
  */
-export function serveLocal({ site, sets, image, port = 8497, bucket, relayLog } = {}) {
+export function serveLocal({ site, sets, image, port = 8497, bucket, relayLog, devicesFile = process.env.DEVICES_FILE || DEFAULT_DEVICES_PATH } = {}) {
 	const SITE = path.resolve(site);
 	const env = { BUCKET: bucket ?? fileBucket(localFileFor(path.resolve(image), path.resolve(sets))), COOKIE_KEY };
 	const log = [];
@@ -186,6 +189,137 @@ export function serveLocal({ site, sets, image, port = 8497, bucket, relayLog } 
 	let own = [];
 	const rooms = new Map(); // room id -> { room, tamper, helloDone, conns: Set<{ side, raw }> }
 	let nextRoom = {}; // /__share's join and tamper, for the next room a send opens
+	const deviceWispSockets = new Map(); // deviceId -> Set<{ ws, socket }>
+
+	function closeDeviceWisp(deviceId) {
+		const set = deviceWispSockets.get(deviceId);
+		if (!set) return 0;
+		let count = 0;
+		for (const entry of [...set]) {
+			count++;
+			try { entry.ws.close(1000); } catch {}
+			setTimeout(() => {
+				if (!entry.socket.destroyed) entry.socket.destroy();
+			}, 250).unref();
+		}
+		return count;
+	}
+
+	function isLocalApiRequest(req) {
+		const host = req.headers.host ?? "";
+		if (!own.includes(host)) return false;
+		const origin = req.headers.origin;
+		if (origin && !own.some((h) => origin === `http://${h}`)) return false;
+		return true;
+	}
+
+	async function readJsonBody(req, maxBytes = 65536) {
+		const chunks = [];
+		let total = 0;
+		for await (const chunk of req) {
+			total += chunk.length;
+			if (total > maxBytes) {
+				const err = new Error("Request body too large");
+				err.status = 413;
+				throw err;
+			}
+			chunks.push(chunk);
+		}
+		const text = Buffer.concat(chunks).toString("utf8").trim();
+		if (!text) return {};
+		try {
+			return JSON.parse(text);
+		} catch {
+			const err = new Error("Invalid JSON body");
+			err.status = 400;
+			throw err;
+		}
+	}
+
+	async function handleDevicesApi(req, res, pathname) {
+		if (!isLocalApiRequest(req)) {
+			return reply(res, 403, JSON.stringify({ ok: false, error: "forbidden" }) + "\n", "application/json");
+		}
+		try {
+			if (pathname === "/api/devices") {
+				if (req.method === "GET" || req.method === "HEAD") {
+					const devices = loadDevices(devicesFile);
+					return reply(res, 200, req.method === "HEAD" ? undefined : JSON.stringify({ ok: true, devices }) + "\n", "application/json");
+				}
+				if (req.method === "POST") {
+					const body = await readJsonBody(req);
+					const device = upsertDevice(body, devicesFile);
+					return reply(res, 200, JSON.stringify({ ok: true, device }) + "\n", "application/json");
+				}
+				return reply(res, 405, JSON.stringify({ ok: false, error: "method not allowed" }) + "\n", "application/json", { allow: "GET, HEAD, POST" });
+			}
+
+			const rotateMatch = /^\/api\/devices\/([^/]+)\/rotate-ip$/.exec(pathname);
+			if (rotateMatch) {
+				if (req.method !== "POST") {
+					return reply(res, 405, JSON.stringify({ ok: false, error: "method not allowed" }) + "\n", "application/json", { allow: "POST" });
+				}
+				const id = validateDeviceId(decodeURIComponent(rotateMatch[1]));
+				const existing = getDevice(id, devicesFile);
+				if (!existing) {
+					return reply(res, 404, JSON.stringify({ ok: false, error: "device not found" }) + "\n", "application/json");
+				}
+				const body = await readJsonBody(req);
+				const rawProxy = body.proxy ?? body.proxyUrl;
+				if (typeof rawProxy !== "string") {
+					return reply(res, 400, JSON.stringify({ ok: false, error: "proxy string required" }) + "\n", "application/json");
+				}
+				const proxy = validateProxyUrl(rawProxy);
+				const device = upsertDevice({ ...existing, proxy }, devicesFile);
+				const closedSockets = closeDeviceWisp(id);
+				return reply(res, 200, JSON.stringify({ ok: true, device, closedSockets }) + "\n", "application/json");
+			}
+
+			const itemMatch = /^\/api\/devices\/([^/]+)$/.exec(pathname);
+			if (itemMatch) {
+				const id = validateDeviceId(decodeURIComponent(itemMatch[1]));
+				if (req.method === "GET" || req.method === "HEAD") {
+					const device = getDevice(id, devicesFile);
+					if (!device) {
+						return reply(res, 404, req.method === "HEAD" ? undefined : JSON.stringify({ ok: false, error: "device not found" }) + "\n", "application/json");
+					}
+					return reply(res, 200, req.method === "HEAD" ? undefined : JSON.stringify({ ok: true, device }) + "\n", "application/json");
+				}
+				if (req.method === "DELETE") {
+					const deleted = deleteDevice(id, devicesFile);
+					if (!deleted) {
+						return reply(res, 404, JSON.stringify({ ok: false, error: "device not found" }) + "\n", "application/json");
+					}
+					const closedSockets = closeDeviceWisp(id);
+					return reply(res, 200, JSON.stringify({ ok: true, deleted: true, id, closedSockets }) + "\n", "application/json");
+				}
+				return reply(res, 405, JSON.stringify({ ok: false, error: "method not allowed" }) + "\n", "application/json", { allow: "GET, HEAD, DELETE" });
+			}
+
+			return reply(res, 404, JSON.stringify({ ok: false, error: "not found" }) + "\n", "application/json");
+		} catch (err) {
+			const status = err?.status ?? (err?.code === "EINVAL" ? 400 : 500);
+			return reply(res, status, JSON.stringify({ ok: false, error: err?.message ?? "error" }) + "\n", "application/json");
+		}
+	}
+
+	function sendFleet(req, res) {
+		if (req.method !== "GET" && req.method !== "HEAD") {
+			return reply(res, 405, req.method === "HEAD" ? undefined : "GET or HEAD only\n", "text/plain; charset=utf-8");
+		}
+		if (!existsSync(FLEET_HTML)) {
+			return reply(res, 404, req.method === "HEAD" ? undefined : "fleet.html not found\n", "text/plain; charset=utf-8");
+		}
+		const st = statSync(FLEET_HTML);
+		res.writeHead(200, {
+			...ISOLATION,
+			"content-type": "text/html; charset=utf-8",
+			"content-length": st.size,
+			"cache-control": "no-store",
+		});
+		if (req.method === "HEAD") return res.end();
+		createReadStream(FLEET_HTML).pipe(res);
+	}
 
 	async function openSession(req, res) {
 		if (req.method !== "POST") return reply(res, 405, "POST only\n", "text/plain; charset=utf-8", { allow: "POST" });
@@ -361,11 +495,15 @@ export function serveLocal({ site, sets, image, port = 8497, bucket, relayLog } 
 		reply(res, 200, JSON.stringify({ next: nextRoom, dropped }) + "\n", "application/json");
 	}
 
-	// Upgrades on /wisp/ and /share/ only; another path's is answered as a plain request (a Node without
+	// Upgrades on /wisp/, /wisp/<deviceId>/ and /share/ only; another path's is answered as a plain request (a Node without
 	// shouldUpgradeCallback sends it to the upgrade handler, which refuses it).
+	const wispDeviceOf = (pathname) => {
+		const m = /^\/wisp\/([^/]+)\/?$/.exec(pathname ?? "");
+		return m ? m[1] : null;
+	};
 	const upgrades = (req) => {
 		const p = urlOn(req, port)?.pathname;
-		return p === "/wisp/" || !!p?.startsWith("/share/");
+		return p === "/wisp/" || wispDeviceOf(p) !== null || !!p?.startsWith("/share/");
 	};
 	const server = http.createServer({ shouldUpgradeCallback: upgrades }, async (req, res) => {
 		res.bytesSent = 0;
@@ -402,6 +540,8 @@ export function serveLocal({ site, sets, image, port = 8497, bucket, relayLog } 
 				}
 				return;
 			}
+			if (url.pathname === "/fleet" || url.pathname === "/fleet.html") return sendFleet(req, res);
+			if (url.pathname === "/api/devices" || url.pathname.startsWith("/api/devices/")) return await handleDevicesApi(req, res, url.pathname);
 			if (url.pathname.startsWith("/share/")) return await sharePlain(req, res, port);
 			if (url.pathname === "/session" || url.pathname.startsWith("/lineage/") || url.pathname.startsWith("/files/")) return await sendWorker(req, res, url);
 			sendStatic(req, res, url.pathname);
@@ -413,7 +553,8 @@ export function serveLocal({ site, sets, image, port = 8497, bucket, relayLog } 
 	});
 
 	server.on("upgrade", (req, socket, head) => {
-		if (urlOn(req, port)?.pathname.startsWith("/share/")) {
+		const pathname = urlOn(req, port)?.pathname ?? "";
+		if (pathname.startsWith("/share/")) {
 			return shareUpgrade(req, socket, head).catch((e) => {
 				console.error(`serve-local: a /share/ upgrade failed (${e?.name ?? "error"})`);
 				socket.destroy();
@@ -424,12 +565,37 @@ export function serveLocal({ site, sets, image, port = 8497, bucket, relayLog } 
 			relayLog?.(`REFUSED a WebSocket to ${req.url}: ${why}`);
 			socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
 		};
-		if (req.url !== "/wisp/") return refuse("404 Not Found", "not /wisp/");
+		const devId = pathname === "/wisp/" ? null : wispDeviceOf(pathname);
+		if (pathname !== "/wisp/" && devId === null) return refuse("404 Not Found", "not /wisp/");
+		if (devId !== null && !DEVICE_ID_RE.test(devId)) return refuse("404 Not Found", "invalid device id");
 		if (stopped()) return refuse("429 Too Many Requests", "stopped");
 		// The page's own origin, on this server's own host name (no other page, no rebound name).
 		if (!own.includes(req.headers.host ?? "")) return refuse("403 Forbidden", `host ${JSON.stringify(req.headers.host ?? null)}`);
 		if (!own.some((h) => req.headers.origin === `http://${h}`)) return refuse("403 Forbidden", `origin ${JSON.stringify(req.headers.origin ?? null)}`);
-		acceptWisp(req, socket, head, { log: relayLog });
+		if (devId === null) {
+			acceptWisp(req, socket, head, { log: relayLog });
+			return;
+		}
+		const dev = getDevice(devId, devicesFile);
+		if (!dev) return refuse("404 Not Found", `unknown device ${devId}`);
+		const wispOpts = { log: relayLog };
+		if (dev.proxy) {
+			wispOpts.dial = (host, targetPort) => dialViaProxy(dev.proxy, host, targetPort);
+			wispOpts.strictProxy = Boolean(dev.strictProxy);
+		} else if (dev.strictProxy) {
+			wispOpts.strictProxy = true;
+		}
+		const ws = acceptWisp(req, socket, head, wispOpts);
+		if (ws) {
+			let set = deviceWispSockets.get(devId);
+			if (!set) deviceWispSockets.set(devId, (set = new Set()));
+			const entry = { ws, socket };
+			set.add(entry);
+			socket.once("close", () => {
+				set.delete(entry);
+				if (set.size === 0) deviceWispSockets.delete(devId);
+			});
+		}
 	});
 
 	return new Promise((resolve, reject) => {

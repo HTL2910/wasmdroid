@@ -130,16 +130,23 @@ const closeReason = (code) =>
 
 /**
  * Serves one Wisp client on an upgraded HTTP request. Options: log(text) for each stream that connects (with the address) or is refused;
- * isAllowed(ip) and lookup (net.connect's) decide where streams may go (default: public addresses only).
+ * isAllowed(ip) and lookup (net.connect's) decide where streams may go (default: public addresses only);
+ * dial(host, port, type) replaces direct net.connect and bypasses local DNS lookup;
+ * strictProxy / killSwitch refuses streams with 0x48 BLOCKED if dial fails or proxy is missing (never falls back to direct).
  */
 export function acceptWisp(req, socket, head, opts = {}) {
 	const log = opts.log ?? (() => {});
 	const isAllowed = opts.isAllowed ?? isPublicAddress;
 	const lookup = opts.lookup ?? publicLookup();
+	const dial = typeof opts.dial === "function" ? opts.dial : null;
+	const strict = Boolean(opts.strictProxy || opts.killSwitch);
 	const streams = new Map();
 	let ws = null;
 	const closeStream = (id, reason) => {
-		if (!streams.delete(id)) return;
+		const st = streams.get(id);
+		if (!st) return;
+		streams.delete(id);
+		st.closed = true;
 		ws.send(packet(0x04, id, [reason]));
 	};
 	const connect = (id, m) => {
@@ -153,29 +160,56 @@ export function acceptWisp(req, socket, head, opts = {}) {
 			log(`REFUSED ${where}: not a public address`);
 			return ws.send(packet(0x04, id, [BLOCKED]));
 		}
-		const s = net.connect({ host, port, lookup, autoSelectFamily: true });
-		const st = { s, open: false, queue: [], used: 0 };
+		if (strict && !dial) {
+			log(`REFUSED ${where}: strict proxy missing`);
+			return ws.send(packet(0x04, id, [BLOCKED]));
+		}
+		const st = { s: null, open: false, closed: false, queue: [], used: 0 };
 		streams.set(id, st);
-		s.setNoDelay(true);
-		s.on("connect", () => {
-			log(`CONNECT ${where} (${s.remoteAddress})`);
-			st.open = true;
-			for (const d of st.queue.splice(0)) s.write(d);
-		});
-		s.on("data", (d) => {
-			ws.send(packet(0x02, id, d));
-			// The browser reads slower than the host sends: wait for the WebSocket to drain.
-			if (socket.writableNeedDrain) {
-				s.pause();
-				socket.once("drain", () => s.resume());
+		const attachSocket = (s) => {
+			if (!s || st.closed || streams.get(id) !== st) {
+				s?.destroy();
+				return;
 			}
-		});
-		s.on("error", (e) => {
-			if (e.code === "EBLOCKED") log(`REFUSED ${where}: no public address`);
-			else log(`${where}: ${e.code ?? e.message}`);
-			closeStream(id, closeReason(e.code));
-		});
-		s.on("close", () => closeStream(id, VOLUNTARY));
+			st.s = s;
+			s.setNoDelay?.(true);
+			const markOpen = () => {
+				if (st.closed || st.open) return;
+				log(`CONNECT ${where} (${s.remoteAddress ?? "proxy"})`);
+				st.open = true;
+				for (const d of st.queue.splice(0)) s.write(d);
+			};
+			s.on("error", (e) => {
+				if (e.code === "EBLOCKED") log(`REFUSED ${where}: no public address`);
+				else log(`${where}: ${e.code ?? e.message}`);
+				closeStream(id, (strict && !st.open) ? BLOCKED : closeReason(e.code));
+			});
+			s.on("close", () => closeStream(id, VOLUNTARY));
+			if (!s.connecting) markOpen();
+			else s.once("connect", markOpen);
+			s.on("data", (d) => {
+				if (st.closed) return;
+				ws.send(packet(0x02, id, d));
+				// The browser reads slower than the host sends: wait for the WebSocket to drain.
+				if (socket.writableNeedDrain) {
+					s.pause();
+					socket.once("drain", () => s.resume());
+				}
+			});
+			if (!s.connecting) s.resume?.();
+		};
+		if (dial) {
+			Promise.resolve()
+				.then(() => dial(host, port, type))
+				.then(attachSocket, (e) => {
+					if (st.closed || streams.get(id) !== st) return;
+					const msg = e?.code ?? e?.message ?? "dial failed";
+					log(`${strict ? "REFUSED" : "ERROR"} ${where}: ${msg}`);
+					closeStream(id, strict ? BLOCKED : closeReason(e?.code));
+				});
+		} else {
+			attachSocket(net.connect({ host, port, lookup, autoSelectFamily: true }));
+		}
 	};
 	const onMessage = (m) => {
 		if (m.length < 5) return;
@@ -188,7 +222,7 @@ export function acceptWisp(req, socket, head, opts = {}) {
 		if (!st) return;
 		if (m[0] === 0x02) {
 			const d = m.subarray(5);
-			if (st.open) st.s.write(d);
+			if (st.open && st.s) st.s.write(d);
 			else st.queue.push(d);
 			// Give the client its credit back once half is used and the host socket is not backed up.
 			if (++st.used >= CREDIT / 2) {
@@ -196,16 +230,20 @@ export function acceptWisp(req, socket, head, opts = {}) {
 					st.used = 0;
 					if (streams.get(id) === st) ws.send(packet(0x03, id, [CREDIT & 255, CREDIT >> 8, 0, 0]));
 				};
-				if (st.s.writableNeedDrain) st.s.once("drain", give);
+				if (st.s?.writableNeedDrain) st.s.once("drain", give);
 				else give();
 			}
 		} else if (m[0] === 0x04) {
 			streams.delete(id);
-			st.s.destroy();
+			st.closed = true;
+			st.s?.destroy();
 		}
 	};
 	ws = acceptWebSocket(req, socket, head, onMessage, () => {
-		for (const st of streams.values()) st.s.destroy();
+		for (const st of streams.values()) {
+			st.closed = true;
+			st.s?.destroy();
+		}
 		streams.clear();
 	});
 	if (!ws) return null;

@@ -224,9 +224,9 @@ const connectPacket = (id, host, port, type = 1) => {
 	return packet(0x01, id, p);
 };
 
-function openWs(url, origin = ORIGIN) {
+function openWs(url, origin = ORIGIN, extraHeaders = {}) {
 	return new Promise((resolve, reject) => {
-		const ws = new WebSocket(url, { headers: origin ? { origin } : {} });
+		const ws = new WebSocket(url, { headers: { ...(origin ? { origin } : {}), ...extraHeaders } });
 		ws.binaryType = "arraybuffer";
 		const got = [];
 		const waiting = [];
@@ -537,4 +537,13 @@ test("serve-local.mjs /api/devices CRUD, host restriction, /wisp/<deviceId>/ rou
 		assert.equal(fr.headers.get("cross-origin-embedder-policy"), "require-corp");
 		assert.equal(fr.headers.get("cross-origin-resource-policy"), "same-origin");
 	}
+
+	// 9. *.localhost:<port> subdomain isolation works on /wisp/<id>/ while external Host/Origin is refused 403
+	const wsSub = await openWs(`ws://127.0.0.1:${PORT}/wisp/fleet-1/`, `http://fleet-1.localhost:${PORT}`, { host: `fleet-1.localhost:${PORT}` });
+	await wsSub.next();
+	wsSub.close();
+
+	await assert.rejects(
+		openWs(`ws://127.0.0.1:${PORT}/wisp/fleet-1/`, `http://evil.com:${PORT}`, { host: `evil.com:${PORT}` }),
+	);
 });

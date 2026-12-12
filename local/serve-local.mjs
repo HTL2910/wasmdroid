@@ -187,6 +187,7 @@ export function serveLocal({ site, sets, image, port = 8497, bucket, relayLog, d
 	const stats = { since: new Date().toISOString(), requests: 0, byPath: {} };
 	let t0 = 0;
 	let own = [];
+	const isOwnHost = (host) => own.includes(host) || new RegExp(`^[a-z0-9][a-z0-9_-]{0,31}\\.localhost:${port}$`).test(host ?? "");
 	const rooms = new Map(); // room id -> { room, tamper, helloDone, conns: Set<{ side, raw }> }
 	let nextRoom = {}; // /__share's join and tamper, for the next room a send opens
 	const deviceWispSockets = new Map(); // deviceId -> Set<{ ws, socket }>
@@ -207,9 +208,9 @@ export function serveLocal({ site, sets, image, port = 8497, bucket, relayLog, d
 
 	function isLocalApiRequest(req) {
 		const host = req.headers.host ?? "";
-		if (!own.includes(host)) return false;
+		if (!isOwnHost(host)) return false;
 		const origin = req.headers.origin;
-		if (origin && !own.some((h) => origin === `http://${h}`)) return false;
+		if (origin && !(origin.startsWith("http://") && isOwnHost(origin.slice("http://".length)))) return false;
 		return true;
 	}
 
@@ -331,7 +332,7 @@ export function serveLocal({ site, sets, image, port = 8497, bucket, relayLog, d
 		} catch {}
 		if (token !== DUMMY_TOKEN) return reply(res, 403, '{"ok":false}', "application/json");
 		const payload = b64u(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + COOKIE_TTL }));
-		const cookie = `wd=${payload}.${b64u(sign(payload))}; Path=/; Max-Age=${COOKIE_TTL}; HttpOnly; Secure; SameSite=Strict`;
+		const cookie = `wd=${payload}.${b64u(sign(payload))}; Path=/; Max-Age=${COOKIE_TTL}; HttpOnly; Secure; SameSite=None`;
 		reply(res, 200, '{"ok":true}', "application/json", { "set-cookie": cookie });
 	}
 
@@ -422,6 +423,8 @@ export function serveLocal({ site, sets, image, port = 8497, bucket, relayLog, d
 		if (url.pathname === "/session") return openSession(req, res);
 		const r = await worker.fetch(new Request(url, { method: req.method, headers: headersOf(req) }), env);
 		const out = Object.fromEntries(r.headers);
+		// Allow loopback subdomain iframes (<deviceId>.localhost) under COEP: require-corp on /fleet.
+		out["cross-origin-resource-policy"] = "cross-origin";
 		// /lineage/**.json is a static asset in production: no Worker marker.
 		if (!needsSession(url.pathname)) delete out["x-wasmdroid"];
 		res.writeHead(r.status, out);
@@ -569,9 +572,11 @@ export function serveLocal({ site, sets, image, port = 8497, bucket, relayLog, d
 		if (pathname !== "/wisp/" && devId === null) return refuse("404 Not Found", "not /wisp/");
 		if (devId !== null && !DEVICE_ID_RE.test(devId)) return refuse("404 Not Found", "invalid device id");
 		if (stopped()) return refuse("429 Too Many Requests", "stopped");
-		// The page's own origin, on this server's own host name (no other page, no rebound name).
-		if (!own.includes(req.headers.host ?? "")) return refuse("403 Forbidden", `host ${JSON.stringify(req.headers.host ?? null)}`);
-		if (!own.some((h) => req.headers.origin === `http://${h}`)) return refuse("403 Forbidden", `origin ${JSON.stringify(req.headers.origin ?? null)}`);
+		// The page's own origin (including <deviceId>.localhost:<port> loopback isolation), never external hosts.
+		const hostHdr = req.headers.host ?? "";
+		const originHdr = req.headers.origin ?? "";
+		if (!isOwnHost(hostHdr)) return refuse("403 Forbidden", `host ${JSON.stringify(req.headers.host ?? null)}`);
+		if (!(originHdr.startsWith("http://") && isOwnHost(originHdr.slice("http://".length)))) return refuse("403 Forbidden", `origin ${JSON.stringify(req.headers.origin ?? null)}`);
 		if (devId === null) {
 			acceptWisp(req, socket, head, { log: relayLog });
 			return;

@@ -126,7 +126,7 @@ if (existsSync(stockLineage)) {
 
 writeFileSync(
 	path.join(nextSite, "_headers"),
-	"/*\n  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-Policy: require-corp\n  Cross-Origin-Resource-Policy: same-origin\n" +
+	"/*\n  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-Policy: require-corp\n  Cross-Origin-Resource-Policy: cross-origin\n" +
 		"/\n  Cache-Control: no-cache\n/index.html\n  Cache-Control: no-cache\n",
 );
 

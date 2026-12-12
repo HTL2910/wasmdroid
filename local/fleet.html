@@ -310,10 +310,15 @@
         <option value="headless">headless (0 blit)</option>
       </select>
     </label>
+    <label class="inline" title="Run each phone on its own *.localhost subdomain so Chrome isolates V8/Wasm memory per process">
+      <input type="checkbox" id="opt-isolate" checked>
+      Isolate Process (*.localhost)
+    </label>
     <label class="inline">
       <input type="checkbox" id="opt-jitv2" checked>
       JIT v2 (jitv2=1)
     </label>
+    <button type="button" id="btn-fast-1080p" title="Switch all saved devices to fast 2.6s 1080p/2048MiB/4vCPU snapshot preset">Reset All to Fast 1080p</button>
     <button class="primary" id="btn-launch-all">Launch All (2.5s stagger)</button>
     <button id="btn-stop-all">Stop All</button>
     <button id="btn-refresh">Refresh</button>
@@ -359,26 +364,26 @@
         <div class="field">
           <label for="f-res">Resolution</label>
           <select id="f-res">
-            <option value="720">720p (720x1280, fresh boot / Lite)</option>
-            <option value="1080" selected>1080p (1080x1920)</option>
-            <option value="1440">1440p (1440x2560)</option>
+            <option value="720">720p (needs M2 zram kernel — slow/black on v0.0.1)</option>
+            <option value="1080" selected>1080p (1080x1920, fast snapshot)</option>
+            <option value="1440">1440p (1440x2560, fast snapshot)</option>
           </select>
         </div>
         <div class="field">
           <label for="f-mem">RAM (MiB)</label>
           <select id="f-mem">
-            <option value="1024">1024 MiB (fresh boot / Lite)</option>
-            <option value="1280">1280 MiB (fresh boot / Lite)</option>
-            <option value="1536">1536 MiB (fresh boot / Lite)</option>
-            <option value="2048" selected>2048 MiB</option>
+            <option value="1024">1024 MiB (needs M2 zram — black on v0.0.1)</option>
+            <option value="1280">1280 MiB (needs M2 zram — black on v0.0.1)</option>
+            <option value="1536">1536 MiB (needs M2 zram — slow on v0.0.1)</option>
+            <option value="2048" selected>2048 MiB (fast snapshot)</option>
           </select>
         </div>
         <div class="field">
           <label for="f-cpus">vCPU</label>
           <select id="f-cpus">
-            <option value="2">2 vCPU (fresh boot / Lite)</option>
-            <option value="4" selected>4 vCPU</option>
-            <option value="8">8 vCPU</option>
+            <option value="2">2 vCPU (fresh boot — slow on v0.0.1)</option>
+            <option value="4" selected>4 vCPU (fast snapshot)</option>
+            <option value="8">8 vCPU (fast snapshot)</option>
           </select>
         </div>
         <div class="field">
@@ -431,10 +436,11 @@
   const toastEl = $("toast");
   const inactiveSelect = $("inactive-mode");
   const jitv2Check = $("opt-jitv2");
+  const isolateCheck = $("opt-isolate");
 
   /** @type {Array<any>} */
   let devices = [];
-  /** @type {Map<string, { state: "idle" | "queued" | "running", timer?: number, launchAt?: number, iframe?: HTMLIFrameElement }>} */
+  /** @type {Map<string, { state: "idle" | "queued" | "running", timer?: number, launchAt?: number, iframe?: HTMLIFrameElement, origin?: string }>} */
   const runtime = new Map();
   let focusedId = null;
   let syncMode = "individual"; // "individual" | "sync"
@@ -448,6 +454,30 @@
 
   function escapeHtml(s) {
     return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
+  }
+
+  const LOOPBACK_SUBDOMAIN_RE = /^(?:127\.0\.0\.1|localhost|[a-z0-9][a-z0-9_-]{0,31}\.localhost)$/;
+  function isTrustedFleetOrigin(origin) {
+    if (origin === location.origin) return true;
+    try {
+      const u = new URL(origin);
+      const me = new URL(location.href);
+      return u.protocol === "http:" && me.protocol === "http:" && (u.port || "80") === (me.port || "80") && LOOPBACK_SUBDOMAIN_RE.test(u.hostname);
+    } catch {
+      return false;
+    }
+  }
+
+  function phoneOriginFor(dev) {
+    if (!isolateCheck.checked || location.protocol !== "http:") return location.origin;
+    const portPart = location.port ? `:${location.port}` : "";
+    return `http://${dev.id}.localhost${portPart}`;
+  }
+
+  function originOf(id, rt) {
+    if (rt?.origin) return rt.origin;
+    const dev = devices.find((d) => d.id === id);
+    return dev ? phoneOriginFor(dev) : location.origin;
   }
 
   function presentFor(id) {
@@ -471,7 +501,7 @@
     if (dev.timezone) p.set("tz", dev.timezone);
     if (jitv2Check.checked) p.set("jitv2", "1");
     p.set("present", presentFor(dev.id));
-    return `/?${p.toString()}`;
+    return `${phoneOriginFor(dev)}/?${p.toString()}`;
   }
 
   function roleFor(id) {
@@ -514,7 +544,7 @@
       if (rt?.iframe?.contentWindow) {
         rt.iframe.contentWindow.postMessage(
           { type: "wasmdroid:sync-role", emit: syncMode === "sync" && dev.id === focusedId && syncedIds.has(dev.id) },
-          location.origin,
+          originOf(dev.id, rt),
         );
       }
     }
@@ -540,7 +570,7 @@
       const card = document.querySelector(`[data-card="${CSS.escape(dev.id)}"]`);
       if (card) card.classList.toggle("focused", dev.id === focusedId);
       if (rt?.iframe?.contentWindow) {
-        rt.iframe.contentWindow.postMessage({ type: "wasmdroid:present", mode }, location.origin);
+        rt.iframe.contentWindow.postMessage({ type: "wasmdroid:present", mode }, originOf(dev.id, rt));
       }
     }
     syncRoles();
@@ -773,6 +803,7 @@
           const iframe = document.createElement("iframe");
           iframe.title = `Device ${dev.id}`;
           iframe.allow = "cross-origin-isolated";
+          rt.origin = phoneOriginFor(dev);
           iframe.src = buildPhoneUrl(dev);
           iframe.addEventListener("load", () => syncPresentModes());
           rt.iframe = iframe;
@@ -892,7 +923,7 @@
     for (const id of ids) {
       const rt = runtime.get(id);
       if (rt?.state === "running" && rt.iframe?.contentWindow) {
-        rt.iframe.contentWindow.postMessage({ type: "wasmdroid:sync-apply", event }, location.origin);
+        rt.iframe.contentWindow.postMessage({ type: "wasmdroid:sync-apply", event }, originOf(id, rt));
       }
     }
   }
@@ -904,14 +935,14 @@
     for (const id of targets) {
       const rt = runtime.get(id);
       if (rt?.state === "running" && rt.iframe?.contentWindow) {
-        rt.iframe.contentWindow.postMessage({ type: "wasmdroid:sync-exec", id: reqId, ...payload }, location.origin);
+        rt.iframe.contentWindow.postMessage({ type: "wasmdroid:sync-exec", id: reqId, ...payload }, originOf(id, rt));
       }
     }
   }
 
   // Relay Master touch/key/action events to every other running synced phone, and collect exec outputs
   window.addEventListener("message", (e) => {
-    if (e.origin !== location.origin) return;
+    if (!isTrustedFleetOrigin(e.origin)) return;
     const d = e.data;
     if (!d || typeof d !== "object") return;
     let sourceId = typeof d.source === "string" && d.source ? d.source : "";
@@ -966,6 +997,21 @@
     $("bc-log-wrap").classList.remove("show");
   });
 
+  $("btn-fast-1080p").addEventListener("click", async () => {
+    if (!devices.length) return;
+    try {
+      for (const dev of devices) {
+        await api("/api/devices", {
+          method: "POST",
+          body: JSON.stringify({ id: dev.id, res: "1080", memoryMiB: 2048, cpus: 4, snapshots: true }),
+        });
+      }
+      toast(`Updated ${devices.length} device(s) to fast 1080p / 2048 MiB / 4 vCPU`, "ok");
+      await loadFleet();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
   $("btn-reset").addEventListener("click", resetForm);
   $("btn-refresh").addEventListener("click", loadFleet);
   $("btn-launch-all").addEventListener("click", () => scheduleStaggered(devices.map((d) => d.id)));

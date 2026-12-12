@@ -219,7 +219,11 @@ if (missing.length) {
 		process.exit(1);
 	}
 }
-const site = unpackPage();
+const unpackedSite = unpackPage();
+const optSite = path.join(DATA, "site-opt");
+const site = process.env.WASMDROID_SITE_DIR
+	? path.resolve(process.env.WASMDROID_SITE_DIR)
+	: existsSync(path.join(optSite, "index.html")) ? optSite : unpackedSite;
 
 // The phones the page asks for later: downloaded then, both files at once. While one downloads, its answer streams
 // from the growing file, and its last byte waits for the SHA-256 check.
@@ -315,6 +319,6 @@ try {
 	console.error(e.code === "EADDRINUSE" ? `127.0.0.1:${PORT} is in use: is wasmdroid already running?` : e.message);
 	process.exit(1);
 }
-console.log(`\nwasmdroid runs on http://127.0.0.1:${PORT}\nOpen it in Chrome, Edge, Firefox or Opera on this computer. Ctrl+C stops it.`);
+console.log(`\nwasmdroid runs on http://127.0.0.1:${PORT} (site: ${path.basename(site)})\nOpen it in Chrome, Edge, Firefox or Opera on this computer. Ctrl+C stops it.`);
 process.on("SIGINT", () => process.exit(0));
 process.on("SIGTERM", () => process.exit(0));

@@ -125,11 +125,13 @@
   .sidebar h2 { margin: 0 0 10px; font-size: 14px; }
   .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
   .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-  .field input, .field select { width: 100%; min-width: 0; }
+  .field input:not([type=checkbox]), .field select { width: 100%; min-width: 0; }
   .field.full { grid-column: 1 / -1; }
   .field label { font-size: 11px; color: var(--muted); font-weight: 600; }
   .checks { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; }
-  .check { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text); cursor: pointer; }
+  .check { display: flex; align-items: center; justify-content: flex-start; gap: 7px; font-size: 12px; color: var(--text); cursor: pointer; text-align: left; }
+  .check input[type=checkbox] { flex: 0 0 auto; width: auto; margin: 0; }
+  .check code { white-space: nowrap; overflow-wrap: normal; }
   .form-actions { display: flex; gap: 8px; margin-top: 12px; }
   #toast {
     margin-top: 10px;
@@ -260,25 +262,25 @@
         <div class="field">
           <label for="f-res">Resolution</label>
           <select id="f-res">
-            <option value="720" selected>720p (720x1280)</option>
-            <option value="1080">1080p (1080x1920)</option>
+            <option value="720">720p (720x1280, fresh boot / Lite)</option>
+            <option value="1080" selected>1080p (1080x1920)</option>
             <option value="1440">1440p (1440x2560)</option>
           </select>
         </div>
         <div class="field">
           <label for="f-mem">RAM (MiB)</label>
           <select id="f-mem">
-            <option value="1024">1024 MiB</option>
-            <option value="1280" selected>1280 MiB</option>
-            <option value="1536">1536 MiB</option>
-            <option value="2048">2048 MiB</option>
+            <option value="1024">1024 MiB (fresh boot / Lite)</option>
+            <option value="1280">1280 MiB (fresh boot / Lite)</option>
+            <option value="1536">1536 MiB (fresh boot / Lite)</option>
+            <option value="2048" selected>2048 MiB</option>
           </select>
         </div>
         <div class="field">
           <label for="f-cpus">vCPU</label>
           <select id="f-cpus">
-            <option value="2" selected>2 vCPU</option>
-            <option value="4">4 vCPU</option>
+            <option value="2">2 vCPU (fresh boot / Lite)</option>
+            <option value="4" selected>4 vCPU</option>
             <option value="8">8 vCPU</option>
           </select>
         </div>
@@ -302,7 +304,7 @@
             Strict Kill-Switch (refuse traffic if proxy fails)
           </label>
           <label class="check">
-            <input id="f-perf" type="checkbox" checked>
+            <input id="f-perf" type="checkbox">
             Performance Mode (<code>snapshots=0</code>)
           </label>
           <label class="check">
@@ -357,9 +359,13 @@
     const p = new URLSearchParams();
     p.set("device", dev.id);
     p.set("start", "1");
-    p.set("res", String(dev.res || "1080"));
-    p.set("mem", String(dev.memoryMiB || 2048));
-    p.set("cpus", String(dev.cpus || 4));
+    const res = String(dev.res || "1080");
+    const mem = Number(dev.memoryMiB || 2048);
+    const cpus = Number(dev.cpus || 4);
+    p.set("res", res);
+    p.set("mem", String(mem));
+    p.set("cpus", String(cpus));
+    if (res === "720" || cpus === 2 || mem !== 2048) p.set("fresh", "1");
     p.set("snapshots", dev.snapshots === false ? "0" : "1");
     p.set("anim", dev.anim === false ? "0" : "1");
     if (dev.timezone) p.set("tz", dev.timezone);
@@ -494,43 +500,63 @@
 
   function resetForm() {
     $("device-form").reset();
-    $("f-res").value = "720";
-    $("f-mem").value = "1280";
-    $("f-cpus").value = "2";
-    $("f-perf").checked = true;
+    $("f-res").value = "1080";
+    $("f-mem").value = "2048";
+    $("f-cpus").value = "4";
+    $("f-perf").checked = false;
     $("f-instant-anim").checked = true;
     $("form-title").textContent = "Add / Edit Device";
   }
 
-  function renderGrid() {
-    // Preserve running iframes across re-renders when possible by tracking DOM nodes
-    const existingFrames = new Map();
-    for (const [id, rt] of runtime.entries()) {
-      if (rt.state === "running" && rt.iframe && rt.iframe.isConnected) {
-        existingFrames.set(id, rt.iframe);
-      }
-    }
+  // One card per device, kept in the DOM and updated in place: moving an <iframe> to another parent reloads it,
+  // which would reboot a running phone on every re-render (a save, a refresh, the staggered countdown).
+  /** @type {Map<string, { card: HTMLElement, head: HTMLElement, wrap: HTMLElement, shown: string }>} */
+  const cards = new Map();
 
+  function renderGrid() {
     if (devices.length === 0) {
+      for (const id of [...cards.keys()]) cards.delete(id);
       grid.className = "";
       grid.innerHTML = `<div class="empty">No device profiles yet. Add one on the left (e.g. <code>phone-01</code>) to launch a fleet.</div>`;
       return;
     }
-    grid.className = "grid";
+    if (grid.className !== "grid") {
+      grid.className = "grid";
+      grid.replaceChildren();
+    }
+    const ids = new Set(devices.map((d) => d.id));
+    for (const [id, c] of [...cards.entries()]) {
+      if (!ids.has(id)) {
+        c.card.remove();
+        cards.delete(id);
+      }
+    }
 
-    const frag = document.createDocumentFragment();
     for (const dev of devices) {
       const rt = runtime.get(dev.id);
       const state = rt?.state || "idle";
       const mode = presentFor(dev.id);
 
-      const card = document.createElement("section");
+      let c = cards.get(dev.id);
+      if (!c) {
+        const card = document.createElement("section");
+        card.dataset.card = dev.id;
+        card.addEventListener("pointerdown", () => focusDevice(dev.id));
+        const head = document.createElement("div");
+        head.className = "card-head";
+        const wrap = document.createElement("div");
+        wrap.className = "frame-wrap";
+        card.append(head, wrap);
+        grid.appendChild(card);
+        c = { card, head, wrap, shown: "" };
+        cards.set(dev.id, c);
+      }
+      const { card, head, wrap } = c;
       card.className = `card${dev.id === focusedId ? " focused" : ""}`;
-      card.dataset.card = dev.id;
-      card.addEventListener("pointerdown", () => focusDevice(dev.id));
 
-      const head = document.createElement("div");
-      head.className = "card-head";
+      // Keep a proxy value the user is typing across re-renders.
+      const typing = head.querySelector("input[data-proxy-input]");
+      const typed = typing && document.activeElement === typing ? typing.value : null;
       head.innerHTML = `
         <div class="card-title-row">
           <div class="card-title">
@@ -557,26 +583,29 @@
                <button type="button" data-action="stop" data-id="${escapeHtml(dev.id)}">Stop</button>`
             : `<button type="button" class="ok" data-action="launch" data-id="${escapeHtml(dev.id)}">${state === "queued" ? "Launch Now" : "Launch"}</button>`}
           <button type="button" data-action="edit" data-id="${escapeHtml(dev.id)}">Edit</button>
+          <a class="button" href="${escapeHtml(buildPhoneUrl(dev))}" target="_blank" rel="noopener" style="text-decoration:none;display:inline-flex;align-items:center;border:1px solid var(--border);background:var(--panel);color:var(--text);padding:6px 10px;border-radius:6px;font-size:12px;">Open Tab</a>
           <button type="button" class="danger" data-action="delete" data-id="${escapeHtml(dev.id)}">Delete</button>
         </div>
       `;
-
-      const wrap = document.createElement("div");
-      wrap.className = "frame-wrap";
+      if (typed !== null) {
+        const again = head.querySelector("input[data-proxy-input]");
+        if (again) {
+          again.value = typed;
+          again.focus();
+        }
+      }
 
       if (state === "running") {
-        let iframe = existingFrames.get(dev.id);
-        if (!iframe) {
-          iframe = document.createElement("iframe");
+        // Only build the iframe once per run; an existing one stays where it is (no reload).
+        if (c.shown !== "running" || !rt.iframe || !wrap.contains(rt.iframe)) {
+          const iframe = document.createElement("iframe");
           iframe.title = `Device ${dev.id}`;
           iframe.allow = "cross-origin-isolated";
           iframe.src = buildPhoneUrl(dev);
           iframe.addEventListener("load", () => syncPresentModes());
           rt.iframe = iframe;
-        } else {
-          rt.iframe = iframe;
+          wrap.replaceChildren(iframe);
         }
-        wrap.appendChild(iframe);
       } else {
         const waitSec = state === "queued" && rt?.launchAt ? Math.max(0, (rt.launchAt - Date.now()) / 1000).toFixed(1) : null;
         wrap.innerHTML = `
@@ -586,13 +615,8 @@
           </div>
         `;
       }
-
-      card.appendChild(head);
-      card.appendChild(wrap);
-      frag.appendChild(card);
+      c.shown = state;
     }
-
-    grid.replaceChildren(frag);
   }
 
   grid.addEventListener("click", async (e) => {

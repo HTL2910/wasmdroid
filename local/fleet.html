@@ -61,6 +61,79 @@
   .pill.background { color: #fde68a; border-color: rgba(245,158,11,0.4); background: rgba(245,158,11,0.1); }
   .pill.headless { color: #cbd5e1; border-color: rgba(148,163,184,0.35); background: rgba(148,163,184,0.08); }
   .pill.strict { color: #fecaca; border-color: rgba(239,68,68,0.45); background: rgba(239,68,68,0.12); }
+  .pill.master { color: #bfdbfe; border-color: rgba(79,140,255,0.65); background: rgba(79,140,255,0.2); }
+  .pill.synced { color: #bbf7d0; border-color: rgba(34,197,94,0.45); background: rgba(34,197,94,0.12); }
+  .pill.solo { color: #94a3b8; border-color: rgba(148,163,184,0.3); background: rgba(148,163,184,0.08); }
+  .mode-switch {
+    display: inline-flex;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .mode-switch button {
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    padding: 4px 10px;
+    border-radius: 5px;
+    font-size: 12px;
+  }
+  .mode-switch button.on {
+    background: var(--accent);
+    color: #fff;
+  }
+  .broadcast-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 18px;
+    background: #0e131e;
+    border-bottom: 1px solid var(--border);
+  }
+  .broadcast-bar input[type="text"] {
+    flex: 1;
+    min-width: 200px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  .broadcast-log-wrap {
+    padding: 8px 18px;
+    background: #070a10;
+    border-bottom: 1px solid var(--border);
+    display: none;
+  }
+  .broadcast-log-wrap.show { display: block; }
+  .broadcast-log-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 4px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  #bc-log {
+    margin: 0;
+    max-height: 140px;
+    overflow: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    line-height: 1.45;
+    color: #cbd5e1;
+    white-space: pre-wrap;
+  }
+  .sync-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    color: var(--muted);
+    cursor: pointer;
+    user-select: none;
+  }
+  .sync-toggle input { margin: 0; }
+  .card-pills { display: inline-flex; align-items: center; gap: 6px; }
   .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   label.inline {
     display: inline-flex;
@@ -225,9 +298,14 @@
     <span class="pill" id="running-count">0 running</span>
   </div>
   <div class="toolbar">
+    <div class="mode-switch" role="group" aria-label="Control Mode">
+      <button type="button" id="mode-individual" class="on">Individual (Riêng lẻ)</button>
+      <button type="button" id="mode-sync">Sync All (Đồng bộ)</button>
+    </div>
     <label class="inline">
       Unfocused mode
       <select id="inactive-mode">
+        <option value="active">active (full FPS)</option>
         <option value="background" selected>background (500ms)</option>
         <option value="headless">headless (0 blit)</option>
       </select>
@@ -241,6 +319,25 @@
     <button id="btn-refresh">Refresh</button>
   </div>
 </header>
+
+<div class="broadcast-bar" id="broadcast-bar">
+  <span class="pill" id="bc-target">Target: none running</span>
+  <button type="button" data-bc-action="back">Back</button>
+  <button type="button" data-bc-action="home">Home</button>
+  <button type="button" data-bc-action="apps">Apps</button>
+  <button type="button" data-bc-action="releaseAll">Release Keys</button>
+  <input type="text" id="bc-input" placeholder="Text to type or shell command (e.g. getprop ro.product.model)">
+  <button type="button" id="btn-bc-text">Type Text</button>
+  <button type="button" id="btn-bc-shell">Run Shell</button>
+  <button type="button" class="ok" id="btn-bc-ip">Check IPs</button>
+</div>
+<div class="broadcast-log-wrap" id="bc-log-wrap">
+  <div class="broadcast-log-head">
+    <span>Broadcast Output</span>
+    <button type="button" id="btn-bc-clear" style="padding:2px 8px;font-size:11px;">Clear Log</button>
+  </div>
+  <pre id="bc-log"></pre>
+</div>
 
 <div class="layout">
   <aside class="sidebar">
@@ -340,6 +437,9 @@
   /** @type {Map<string, { state: "idle" | "queued" | "running", timer?: number, launchAt?: number, iframe?: HTMLIFrameElement }>} */
   const runtime = new Map();
   let focusedId = null;
+  let syncMode = "individual"; // "individual" | "sync"
+  const syncedIds = new Set();
+  const seenIds = new Set();
 
   function toast(msg, kind = "") {
     toastEl.textContent = msg;
@@ -374,6 +474,60 @@
     return `/?${p.toString()}`;
   }
 
+  function roleFor(id) {
+    if (syncMode !== "sync" || !syncedIds.has(id)) return "SOLO";
+    return id === focusedId ? "MASTER" : "SYNCED";
+  }
+
+  function targetDeviceIds() {
+    const running = [];
+    for (const dev of devices) {
+      if (runtime.get(dev.id)?.state === "running") running.push(dev.id);
+    }
+    if (syncMode === "sync") return running.filter((id) => syncedIds.has(id));
+    if (focusedId && running.includes(focusedId)) return [focusedId];
+    return running.length ? [running[0]] : [];
+  }
+
+  function updateBroadcastTarget() {
+    const targets = targetDeviceIds();
+    const el = $("bc-target");
+    if (!el) return;
+    if (syncMode === "sync") {
+      el.textContent = `Target: ${targets.length} synced running`;
+      el.className = targets.length ? "pill synced" : "pill";
+    } else {
+      el.textContent = targets.length ? `Target: ${targets[0]} (solo)` : "Target: none running";
+      el.className = targets.length ? "pill active" : "pill";
+    }
+  }
+
+  function syncRoles() {
+    for (const dev of devices) {
+      const role = roleFor(dev.id);
+      const pill = document.querySelector(`[data-role-pill="${CSS.escape(dev.id)}"]`);
+      if (pill) {
+        pill.textContent = role;
+        pill.className = `pill ${role.toLowerCase()}`;
+      }
+      const rt = runtime.get(dev.id);
+      if (rt?.iframe?.contentWindow) {
+        rt.iframe.contentWindow.postMessage(
+          { type: "wasmdroid:sync-role", emit: syncMode === "sync" && dev.id === focusedId && syncedIds.has(dev.id) },
+          location.origin,
+        );
+      }
+    }
+    updateBroadcastTarget();
+  }
+
+  function setSyncMode(mode) {
+    syncMode = mode === "sync" ? "sync" : "individual";
+    $("mode-individual").classList.toggle("on", syncMode === "individual");
+    $("mode-sync").classList.toggle("on", syncMode === "sync");
+    syncRoles();
+  }
+
   function syncPresentModes() {
     for (const dev of devices) {
       const mode = presentFor(dev.id);
@@ -389,6 +543,7 @@
         rt.iframe.contentWindow.postMessage({ type: "wasmdroid:present", mode }, location.origin);
       }
     }
+    syncRoles();
   }
 
   function focusDevice(id) {
@@ -404,6 +559,7 @@
       if (rt.state === "running") running++;
     }
     $("running-count").textContent = `${running} running`;
+    updateBroadcastTarget();
   }
 
   function stopDevice(id) {
@@ -477,8 +633,15 @@
     try {
       const data = await api("/api/devices");
       devices = Array.isArray(data.devices) ? data.devices : [];
+      for (const dev of devices) {
+        if (!seenIds.has(dev.id)) {
+          seenIds.add(dev.id);
+          syncedIds.add(dev.id);
+        }
+      }
       renderGrid();
       updateCounts();
+      syncRoles();
     } catch (e) {
       toast(e.message, "err");
     }
@@ -536,6 +699,8 @@
       const rt = runtime.get(dev.id);
       const state = rt?.state || "idle";
       const mode = presentFor(dev.id);
+      const role = roleFor(dev.id);
+      const isSynced = syncedIds.has(dev.id);
 
       let c = cards.get(dev.id);
       if (!c) {
@@ -563,7 +728,14 @@
             <span class="name">${escapeHtml(dev.name || dev.id)}</span>
             <code>${escapeHtml(dev.id)}</code>
           </div>
-          <span class="pill ${mode}" data-present-pill="${escapeHtml(dev.id)}">${escapeHtml(mode)}</span>
+          <div class="card-pills">
+            <label class="sync-toggle" title="Include in Sync All">
+              <input type="checkbox" data-sync-toggle="${escapeHtml(dev.id)}" ${isSynced ? "checked" : ""}>
+              Sync
+            </label>
+            <span class="pill ${role.toLowerCase()}" data-role-pill="${escapeHtml(dev.id)}">${role}</span>
+            <span class="pill ${mode}" data-present-pill="${escapeHtml(dev.id)}">${escapeHtml(mode)}</span>
+          </div>
         </div>
         <div class="meta-row">
           <span class="pill">${escapeHtml(dev.res)}p · ${escapeHtml(dev.memoryMiB)} MiB · ${escapeHtml(dev.cpus)} vCPU</span>
@@ -618,6 +790,16 @@
       c.shown = state;
     }
   }
+
+  grid.addEventListener("change", (e) => {
+    const chk = e.target instanceof HTMLInputElement ? e.target.closest("input[data-sync-toggle]") : null;
+    if (!chk) return;
+    const id = chk.getAttribute("data-sync-toggle");
+    if (!id) return;
+    if (chk.checked) syncedIds.add(id);
+    else syncedIds.delete(id);
+    syncRoles();
+  });
 
   grid.addEventListener("click", async (e) => {
     const btn = e.target instanceof Element ? e.target.closest("button[data-action]") : null;
@@ -697,6 +879,91 @@
     } catch (err) {
       toast(err.message, "err");
     }
+  });
+
+  function appendBroadcastLog(line) {
+    $("bc-log-wrap").classList.add("show");
+    const log = $("bc-log");
+    log.textContent += (log.textContent ? "\n" : "") + line;
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function dispatchSyncApply(ids, event) {
+    for (const id of ids) {
+      const rt = runtime.get(id);
+      if (rt?.state === "running" && rt.iframe?.contentWindow) {
+        rt.iframe.contentWindow.postMessage({ type: "wasmdroid:sync-apply", event }, location.origin);
+      }
+    }
+  }
+
+  function dispatchSyncExec(payload) {
+    const targets = targetDeviceIds();
+    if (!targets.length) return toast("No running target phones", "err");
+    const reqId = `bc-${Date.now()}`;
+    for (const id of targets) {
+      const rt = runtime.get(id);
+      if (rt?.state === "running" && rt.iframe?.contentWindow) {
+        rt.iframe.contentWindow.postMessage({ type: "wasmdroid:sync-exec", id: reqId, ...payload }, location.origin);
+      }
+    }
+  }
+
+  // Relay Master touch/key/action events to every other running synced phone, and collect exec outputs
+  window.addEventListener("message", (e) => {
+    if (e.origin !== location.origin) return;
+    const d = e.data;
+    if (!d || typeof d !== "object") return;
+    let sourceId = typeof d.source === "string" && d.source ? d.source : "";
+    for (const [id, rt] of runtime.entries()) {
+      if (rt.iframe?.contentWindow === e.source) {
+        sourceId = id;
+        break;
+      }
+    }
+    if (d.type === "wasmdroid:sync-event") {
+      if (syncMode !== "sync" || !sourceId || !syncedIds.has(sourceId)) return;
+      if (focusedId !== sourceId) focusDevice(sourceId);
+      const followers = [];
+      for (const dev of devices) {
+        if (dev.id !== sourceId && syncedIds.has(dev.id) && runtime.get(dev.id)?.state === "running") {
+          followers.push(dev.id);
+        }
+      }
+      dispatchSyncApply(followers, d.event);
+    } else if (d.type === "wasmdroid:sync-exec-result") {
+      const tag = sourceId || "?";
+      const out = (d.ok ? d.stdout : d.stderr || d.stdout).trim();
+      appendBroadcastLog(`[${tag}] ${d.ok ? (out || "(ok)") : `ERR: ${out || "failed"}`}`);
+    }
+  });
+
+  $("mode-individual").addEventListener("click", () => setSyncMode("individual"));
+  $("mode-sync").addEventListener("click", () => setSyncMode("sync"));
+  $("broadcast-bar").addEventListener("click", (e) => {
+    const btn = e.target instanceof Element ? e.target.closest("button[data-bc-action]") : null;
+    if (!btn) return;
+    const action = btn.getAttribute("data-bc-action");
+    const targets = targetDeviceIds();
+    if (!targets.length) return toast("No running target phones", "err");
+    dispatchSyncApply(targets, { kind: "action", action });
+  });
+  $("btn-bc-text").addEventListener("click", () => {
+    const text = $("bc-input").value;
+    if (!text) return toast("Enter text to type", "err");
+    dispatchSyncExec({ text });
+  });
+  $("btn-bc-shell").addEventListener("click", () => {
+    const shell = $("bc-input").value.trim();
+    if (!shell) return toast("Enter a shell command", "err");
+    dispatchSyncExec({ shell });
+  });
+  $("btn-bc-ip").addEventListener("click", () => {
+    dispatchSyncExec({ shell: "curl -s --max-time 6 https://api.ipify.org || wget -qO- https://api.ipify.org" });
+  });
+  $("btn-bc-clear").addEventListener("click", () => {
+    $("bc-log").textContent = "";
+    $("bc-log-wrap").classList.remove("show");
   });
 
   $("btn-reset").addEventListener("click", resetForm);

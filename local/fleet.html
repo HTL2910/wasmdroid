@@ -124,7 +124,8 @@
   }
   .sidebar h2 { margin: 0 0 10px; font-size: 14px; }
   .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
-  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .field input, .field select { width: 100%; min-width: 0; }
   .field.full { grid-column: 1 / -1; }
   .field label { font-size: 11px; color: var(--muted); font-weight: 600; }
   .checks { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; }
@@ -211,7 +212,7 @@
     gap: 10px;
     align-items: center;
   }
-  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #a5b4fc; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #a5b4fc; overflow-wrap: anywhere; max-width: 100%; }
 </style>
 </head>
 <body>
@@ -246,7 +247,7 @@
       <div class="form-grid">
         <div class="field">
           <label for="f-id">Device ID</label>
-          <input id="f-id" type="text" placeholder="phone-01" pattern="^[a-z0-9][a-z0-9_-]{0,31}$" required>
+          <input id="f-id" type="text" placeholder="phone-01" pattern="^[a-z0-9][a-z0-9_\-]{0,31}$" required>
         </div>
         <div class="field">
           <label for="f-name">Name</label>

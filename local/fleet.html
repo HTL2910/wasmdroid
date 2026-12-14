@@ -67,6 +67,9 @@
   .pill.solo { color: #94a3b8; border-color: rgba(148,163,184,0.3); background: rgba(148,163,184,0.08); }
   .pill.stealth { color: #a7f3d0; border-color: rgba(16,185,129,0.45); background: rgba(16,185,129,0.12); }
   .pill.stealth-off { color: #fca5a5; border-color: rgba(239,68,68,0.4); background: rgba(239,68,68,0.1); }
+  .pill.audit-pass { color: #bbf7d0; border-color: rgba(34,197,94,0.5); background: rgba(34,197,94,0.16); }
+  .pill.audit-warn { color: #fde68a; border-color: rgba(245,158,11,0.5); background: rgba(245,158,11,0.15); }
+  .pill.audit-fail { color: #fecaca; border-color: rgba(239,68,68,0.55); background: rgba(239,68,68,0.16); }
   .pill.fp-meta { max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
   .mode-switch {
     display: inline-flex;
@@ -358,6 +361,7 @@
   <input type="text" id="bc-input" placeholder="Text to type or shell command (e.g. getprop ro.product.model)">
   <button type="button" id="btn-bc-text">Type Text</button>
   <button type="button" id="btn-bc-shell">Run Shell</button>
+  <button type="button" id="btn-bc-sync-geo">Match All Geo</button>
   <button type="button" id="btn-bc-antidetect">Apply Antidetect</button>
   <button type="button" id="btn-bc-audit">Audit Stealth</button>
   <button type="button" class="ok" id="btn-bc-starter-apps" title="Install default new-phone apps (Phone, Contacts, Messages, Camera, Music, Recorder, F-Droid) onto target phones">Install Default Apps</button>
@@ -510,6 +514,35 @@
   let syncMode = "individual"; // "individual" | "sync"
   const syncedIds = new Set();
   const seenIds = new Set();
+  /** @type {Map<string, { score: number, maxScore: number, verdict: string, checks: Array<{ id: string, label: string, weight: number, status: string, detail: string }> }>} */
+  const auditScores = new Map();
+
+  function formatAuditPillData(res) {
+    if (!res || typeof res !== "object") {
+      return { cls: "pill", text: "audit: --", title: "Run Audit Stealth to score this device" };
+    }
+    const verdict = String(res.verdict || "WARN").toUpperCase();
+    const cls = verdict === "PASS" ? "pill audit-pass" : verdict === "FAIL" ? "pill audit-fail" : "pill audit-warn";
+    const maxScore = Number.isFinite(Number(res.maxScore)) ? Number(res.maxScore) : 100;
+    const text = `${res.score}/${maxScore} ${verdict}`;
+    const checks = Array.isArray(res.checks) ? res.checks : [];
+    const issues = checks
+      .filter((c) => c.status !== "pass")
+      .map((c) => `[${String(c.status).toUpperCase()}] ${c.label}: ${c.detail}`);
+    const title = issues.length
+      ? issues.join("\n")
+      : `All ${checks.length || 8} stealth checks passed`;
+    return { cls, text, title };
+  }
+
+  function renderAuditPill(id) {
+    const pill = document.querySelector(`[data-audit-pill="${CSS.escape(id)}"]`);
+    if (!pill) return;
+    const { cls, text, title } = formatAuditPillData(auditScores.get(id));
+    pill.className = cls;
+    pill.textContent = text;
+    pill.title = title;
+  }
 
   function toast(msg, kind = "") {
     toastEl.textContent = msg;
@@ -887,6 +920,7 @@
         ? `model=${ad.model || "?"} | aid=${ad.androidId || "?"} | imei=${ad.imei || "?"} | carrier=${ad.carrier || "?"} | locale=${ad.locale || "?"}`
         : "Antidetect profile pending";
       const fpCompact = [fpAid ? `aid:${fpAid}` : "", fpImeiTail ? `imei:…${fpImeiTail}` : "", fpCarrier].filter(Boolean).join(" · ");
+      const auditPill = formatAuditPillData(auditScores.get(dev.id));
 
       head.innerHTML = `
         <div class="card-title-row">
@@ -907,6 +941,7 @@
           <span class="pill">${escapeHtml(dev.res)}p · ${escapeHtml(dev.memoryMiB)} MiB · ${escapeHtml(dev.cpus)} vCPU</span>
           <span class="pill">${escapeHtml(dev.mac)}</span>
           <span class="pill ${stealthOn ? "stealth" : "stealth-off"}" title="${escapeHtml(fpTooltip)}">${stealthOn ? "stealth" : "stealth-off"}</span>
+          <span class="${auditPill.cls}" data-audit-pill="${escapeHtml(dev.id)}" title="${escapeHtml(auditPill.title)}">${escapeHtml(auditPill.text)}</span>
           ${fpModel ? `<span class="pill fp-meta" title="${escapeHtml(fpTooltip)}">${escapeHtml(fpModel)}</span>` : ""}
           ${fpCompact ? `<span class="pill fp-meta" title="${escapeHtml(fpTooltip)}">${escapeHtml(fpCompact)}</span>` : ""}
           ${dev.snapshots === false ? '<span class="pill">perf</span>' : ""}
@@ -924,6 +959,7 @@
                <button type="button" data-action="stop" data-id="${escapeHtml(dev.id)}">Stop</button>`
             : `<button type="button" class="ok" data-action="launch" data-id="${escapeHtml(dev.id)}">${state === "queued" ? "Launch Now" : "Launch"}</button>`}
           <button type="button" data-action="edit" data-id="${escapeHtml(dev.id)}">Edit</button>
+          <button type="button" data-action="sync-geo" data-id="${escapeHtml(dev.id)}" title="Match timezone, locale, and carrier to proxy exit IP">Match Geo</button>
           <button type="button" data-action="new-fp" data-id="${escapeHtml(dev.id)}" title="Randomize hardware and identity fingerprint">New FP</button>
           <a class="button" href="${escapeHtml(buildPhoneUrl(dev))}" target="_blank" rel="noopener" style="text-decoration:none;display:inline-flex;align-items:center;border:1px solid var(--border);background:var(--panel);color:var(--text);padding:6px 10px;border-radius:6px;font-size:12px;">Open Tab</a>
           <button type="button" class="danger" data-action="delete" data-id="${escapeHtml(dev.id)}">Delete</button>
@@ -997,9 +1033,38 @@
     } else if (action === "delete") {
       try {
         stopDevice(id);
+        auditScores.delete(id);
         await api(`/api/devices/${encodeURIComponent(id)}`, { method: "DELETE" });
         toast(`Deleted ${id}`, "ok");
         await loadFleet();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    } else if (action === "sync-geo") {
+      try {
+        const r = await api(`/api/devices/${encodeURIComponent(id)}/sync-geo`, {
+          method: "POST",
+          body: "{}",
+        });
+        await loadFleet();
+        const updated = devices.find((d) => d.id === id) || r.device;
+        const rt = runtime.get(id);
+        if (rt?.state === "running" && updated) {
+          postToPhone(id, rt, {
+            type: "wasmdroid:antidetect-apply",
+            id: `geo-${Date.now()}`,
+            antidetect: updated.antidetect,
+            timezone: updated.timezone,
+          });
+        }
+        if ($("f-id").value.trim() === id && updated) {
+          fillForm(updated);
+        }
+        const geo = r.geo || {};
+        toast(
+          `Matched geo for ${id}: ${geo.countryCode || "?"} · ${updated?.timezone || "?"} · ${updated?.antidetect?.carrier || "?"}`,
+          "ok"
+        );
       } catch (err) {
         toast(err.message, "err");
       }
@@ -1098,6 +1163,21 @@
     log.scrollTop = log.scrollHeight;
   }
 
+  async function scoreDeviceAudit(id, audit) {
+    const scored = await api(`/api/devices/${encodeURIComponent(id)}/audit-score`, {
+      method: "POST",
+      body: JSON.stringify({ audit }),
+    });
+    auditScores.set(id, scored);
+    renderAuditPill(id);
+    const checks = Array.isArray(scored.checks) ? scored.checks : [];
+    const lines = checks.map((c) => `  - [${String(c.status).toUpperCase()}] ${c.label}: ${c.detail}`);
+    appendBroadcastLog(
+      `[${id}] Deep Audit: ${scored.score}/${scored.maxScore ?? 100} ${scored.verdict}` +
+        (lines.length ? "\n" + lines.join("\n") : "")
+    );
+  }
+
   function dispatchSyncApply(ids, event) {
     for (const id of ids) {
       const rt = runtime.get(id);
@@ -1164,6 +1244,11 @@
           ? `[${tag}] Antidetect OK: ${summary || "applied"}`
           : `[${tag}] Antidetect ERR: ${summary || "failed"}`
       );
+      if (d.audit && typeof d.audit === "object" && !Array.isArray(d.audit) && sourceId) {
+        scoreDeviceAudit(sourceId, d.audit).catch((err) => {
+          appendBroadcastLog(`[${tag}] Audit Score ERR: ${err.message}`);
+        });
+      }
     } else if (d.type === "wasmdroid:starter-apps-result") {
       const tag = sourceId || "?";
       const summary = typeof d.summary === "string" ? d.summary.trim() : "";
@@ -1195,6 +1280,60 @@
     if (!shell) return toast("Enter a shell command", "err");
     dispatchSyncExec({ shell });
   });
+  $("btn-bc-sync-geo").addEventListener("click", async () => {
+    if (!devices.length) return toast("No configured devices", "err");
+    const btn = $("btn-bc-sync-geo");
+    btn.disabled = true;
+    let matched = 0;
+    let failed = 0;
+    let skipped = 0;
+    try {
+      for (const dev of [...devices]) {
+        const hasProxy = typeof dev.proxy === "string" && dev.proxy.trim().length > 0;
+        if (!hasProxy && !dev.strictProxy) {
+          skipped++;
+          appendBroadcastLog(`[${dev.id}] Match Geo skipped (no proxy configured)`);
+          continue;
+        }
+        try {
+          const r = await api(`/api/devices/${encodeURIComponent(dev.id)}/sync-geo`, {
+            method: "POST",
+            body: "{}",
+          });
+          matched++;
+          const geo = r.geo || {};
+          const updated = r.device;
+          appendBroadcastLog(
+            `[${dev.id}] Geo matched: ${geo.countryCode || "?"} (${geo.ip || "?"}) -> tz=${updated?.timezone || "-"}, locale=${updated?.antidetect?.locale || "-"}, carrier=${updated?.antidetect?.carrier || "-"}`
+          );
+          const rt = runtime.get(dev.id);
+          if (rt?.state === "running" && updated) {
+            postToPhone(dev.id, rt, {
+              type: "wasmdroid:antidetect-apply",
+              id: `geo-${Date.now()}-${dev.id}`,
+              antidetect: updated.antidetect,
+              timezone: updated.timezone,
+            });
+          }
+        } catch (err) {
+          failed++;
+          appendBroadcastLog(`[${dev.id}] Match Geo ERR: ${err.message}`);
+        }
+      }
+      await loadFleet();
+      const formId = $("f-id").value.trim();
+      if (formId) {
+        const cur = devices.find((d) => d.id === formId);
+        if (cur) fillForm(cur);
+      }
+      toast(
+        `Match All Geo: ${matched} matched, ${skipped} skipped, ${failed} failed`,
+        failed ? "err" : "ok"
+      );
+    } finally {
+      btn.disabled = false;
+    }
+  });
   $("btn-bc-antidetect").addEventListener("click", () => {
     const targets = targetDeviceIds();
     if (!targets.length) return toast("No running target phones", "err");
@@ -1210,9 +1349,18 @@
     if (sent) toast(`Applying antidetect on ${sent} phone(s)...`, "ok");
   });
   $("btn-bc-audit").addEventListener("click", () => {
-    dispatchSyncExec({
-      shell: 'echo "model=$(getprop ro.product.model) hw=$(getprop ro.hardware) tags=$(getprop ro.build.tags) fp=$(getprop ro.build.fingerprint) aid=$(settings get secure android_id) tz=$(getprop persist.sys.timezone) loc=$(getprop persist.sys.locale) carrier=$(getprop gsm.sim.operator.alpha) host=$(getprop net.hostname) adb=$(settings get global adb_enabled) resetprop=$(command -v resetprop || ([ -x /data/local/tmp/resetprop ] && echo /data/local/tmp/resetprop) || echo MISSING)"',
-    });
+    const targets = targetDeviceIds();
+    if (!targets.length) return toast("No running target phones", "err");
+    const reqId = `aud-${Date.now()}`;
+    let sent = 0;
+    for (const id of targets) {
+      const rt = runtime.get(id);
+      if (rt?.state === "running") {
+        postToPhone(id, rt, { type: "wasmdroid:antidetect-audit", id: reqId });
+        sent++;
+      }
+    }
+    if (sent) toast(`Auditing stealth on ${sent} phone(s)...`, "ok");
   });
   $("btn-bc-starter-apps").addEventListener("click", () => {
     const targets = targetDeviceIds();

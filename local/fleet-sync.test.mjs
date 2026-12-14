@@ -14,3 +14,23 @@ test("fleet.html enables sync emit on all synced devices, handshakes ready, and 
 		"message listener must ignore releaseAll when auto-focusing source device"
 	);
 });
+
+test("fleet.html wires Match Geo, Match All Geo, and Deep Audit score badges", () => {
+	const html = readFileSync(new URL("./fleet.html", import.meta.url), "utf8");
+
+	assert.ok(html.includes("wasmdroid:antidetect-audit"), "fleet.html missing wasmdroid:antidetect-audit");
+	assert.ok(
+		html.includes("/api/devices/${encodeURIComponent(id)}/audit-score"),
+		"fleet.html missing /api/devices/:id/audit-score call"
+	);
+	assert.ok(
+		html.includes("/api/devices/${encodeURIComponent(id)}/sync-geo"),
+		"fleet.html missing /api/devices/:id/sync-geo call"
+	);
+	assert.ok(html.includes("data-audit-pill"), "fleet.html missing data-audit-pill badge");
+	assert.ok(html.includes('data-action="sync-geo"'), "fleet.html missing per-card sync-geo button");
+	assert.ok(html.includes("btn-bc-sync-geo"), "fleet.html missing btn-bc-sync-geo broadcast button");
+	assert.ok(html.includes(".pill.audit-pass"), "fleet.html missing .pill.audit-pass style");
+	assert.ok(html.includes(".pill.audit-warn"), "fleet.html missing .pill.audit-warn style");
+	assert.ok(html.includes(".pill.audit-fail"), "fleet.html missing .pill.audit-fail style");
+});

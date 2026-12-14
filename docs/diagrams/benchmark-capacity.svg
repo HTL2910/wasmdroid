@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="470" viewBox="0 0 1120 470" role="img" aria-label="Live 2-Device Telemetry and 32 GB Scaling Verdict">
+  <rect width="1120" height="470" rx="10" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+
+  <!-- Header -->
+  <text x="28" y="34" fill="#e6edf3" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="18" font-weight="700">Live Telemetry &amp; 32 GB Host Capacity Verdict</text>
+  <text x="28" y="54" fill="#8b949e" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12.5">Measured live on Windows host (Intel Core i5-14400 · 31.77 GB RAM · Intel UHD Graphics 730) running 2x 1080p Android 17 phones</text>
+
+  <!-- Top KPI Strip (varied widths) -->
+  <rect x="28" y="72" width="320" height="68" rx="6" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+  <rect x="28" y="72" width="4" height="68" rx="2" fill="#3b82f6"/>
+  <text x="44" y="94" fill="#8b949e" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="11.5" font-weight="600">ACTIVE FLEET RAM (2 PHONES + GPU + NODE)</text>
+  <text x="44" y="122" fill="#e6edf3" font-family="ui-monospace, Consolas, monospace" font-size="20" font-weight="700">6.97 GB WS</text>
+  <text x="192" y="122" fill="#93c5fd" font-family="ui-monospace, Consolas, monospace" font-size="12.5">9.80 GB commit</text>
+
+  <rect x="364" y="72" width="208" height="68" rx="6" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+  <text x="380" y="94" fill="#8b949e" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="11.5" font-weight="600">HOST CPU LOAD</text>
+  <text x="380" y="122" fill="#10b981" font-family="ui-monospace, Consolas, monospace" font-size="22" font-weight="700">4%</text>
+  <text x="430" y="122" fill="#8b949e" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="11.5">10C / 16T idle headroom</text>
+
+  <rect x="588" y="72" width="224" height="68" rx="6" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+  <text x="604" y="94" fill="#8b949e" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="11.5" font-weight="600">iGPU ENGINE (SHARED)</text>
+  <text x="604" y="122" fill="#10b981" font-family="ui-monospace, Consolas, monospace" font-size="22" font-weight="700">5.8%</text>
+  <text x="676" y="122" fill="#8b949e" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="11.5">Intel UHD 730 (2 GB)</text>
+
+  <rect x="828" y="72" width="264" height="68" rx="6" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+  <rect x="828" y="72" width="4" height="68" rx="2" fill="#10b981"/>
+  <text x="844" y="94" fill="#8b949e" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="11.5" font-weight="600">SHARED DISK (local-data/)</text>
+  <text x="844" y="122" fill="#e6edf3" font-family="ui-monospace, Consolas, monospace" font-size="20" font-weight="700">1.33 GB</text>
+  <text x="944" y="122" fill="#6ee7b7" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="11.5">1 copy across fleet</text>
+
+  <!-- Bottom-Left: Per-Process RAM Paired Bars (scale max 4.5 GB -> 310 px, 1 GB = 68.89 px) -->
+  <rect x="28" y="156" width="544" height="288" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+  <text x="46" y="182" fill="#e6edf3" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="14" font-weight="700">Process RAM Breakdown</text>
+
+  <!-- Legend inside header row (well clear of title) -->
+  <rect x="336" y="171" width="11" height="11" rx="2" fill="#3b82f6"/>
+  <text x="352" y="181" fill="#8b949e" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="11">Working Set</text>
+  <rect x="434" y="171" width="11" height="11" rx="2" fill="#475569"/>
+  <text x="450" y="181" fill="#8b949e" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="11">Private Commit</text>
+
+  <!-- Gridlines: x0=166, width=310 (4.5 GB max => 1 GB = 68.89px) -->
+  <line x1="166" y1="202" x2="166" y2="404" stroke="#30363d" stroke-width="1"/>
+  <line x1="235" y1="202" x2="235" y2="404" stroke="#21262d" stroke-width="1"/>
+  <line x1="304" y1="202" x2="304" y2="404" stroke="#21262d" stroke-width="1"/>
+  <line x1="373" y1="202" x2="373" y2="404" stroke="#21262d" stroke-width="1"/>
+  <line x1="442" y1="202" x2="442" y2="404" stroke="#21262d" stroke-width="1"/>
+  <text x="166" y="422" text-anchor="middle" fill="#8b949e" font-family="ui-monospace, Consolas, monospace" font-size="10">0</text>
+  <text x="235" y="422" text-anchor="middle" fill="#8b949e" font-family="ui-monospace, Consolas, monospace" font-size="10">1 GB</text>
+  <text x="304" y="422" text-anchor="middle" fill="#8b949e" font-family="ui-monospace, Consolas, monospace" font-size="10">2 GB</text>
+  <text x="373" y="422" text-anchor="middle" fill="#8b949e" font-family="ui-monospace, Consolas, monospace" font-size="10">3 GB</text>
+  <text x="442" y="422" text-anchor="middle" fill="#8b949e" font-family="ui-monospace, Consolas, monospace" font-size="10">4 GB</text>
+
+  <!-- Row 1: Phone 1 (2.927 / 4.163) -->
+  <text x="46" y="220" fill="#e6edf3" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12" font-weight="600">Phone 1 Renderer</text>
+  <text x="46" y="235" fill="#8b949e" font-family="ui-monospace, Consolas, monospace" font-size="10">PID 13864</text>
+  <rect x="166" y="208" width="202" height="13" rx="2" fill="#3b82f6"/>
+  <text x="374" y="219" fill="#93c5fd" font-family="ui-monospace, Consolas, monospace" font-size="10.5">2,927 MB</text>
+  <rect x="166" y="224" width="287" height="13" rx="2" fill="#475569"/>
+  <text x="459" y="235" fill="#cbd5e1" font-family="ui-monospace, Consolas, monospace" font-size="10.5">4,163 MB</text>
+
+  <!-- Row 2: Phone 2 (2.894 / 4.039) -->
+  <text x="46" y="272" fill="#e6edf3" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12" font-weight="600">Phone 2 Renderer</text>
+  <text x="46" y="287" fill="#8b949e" font-family="ui-monospace, Consolas, monospace" font-size="10">PID 37052</text>
+  <rect x="166" y="260" width="199" height="13" rx="2" fill="#3b82f6"/>
+  <text x="371" y="271" fill="#93c5fd" font-family="ui-monospace, Consolas, monospace" font-size="10.5">2,894 MB</text>
+  <rect x="166" y="276" width="278" height="13" rx="2" fill="#475569"/>
+  <text x="450" y="287" fill="#cbd5e1" font-family="ui-monospace, Consolas, monospace" font-size="10.5">4,039 MB</text>
+
+  <!-- Row 3: Shared GPU (1.090 / 1.531) -->
+  <text x="46" y="324" fill="#e6edf3" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12" font-weight="600">Shared GPU Proc</text>
+  <text x="46" y="339" fill="#8b949e" font-family="ui-monospace, Consolas, monospace" font-size="10">PID 30700 (fleet)</text>
+  <rect x="166" y="312" width="75" height="13" rx="2" fill="#3b82f6"/>
+  <text x="247" y="323" fill="#93c5fd" font-family="ui-monospace, Consolas, monospace" font-size="10.5">1,090 MB</text>
+  <rect x="166" y="328" width="105" height="13" rx="2" fill="#475569"/>
+  <text x="277" y="339" fill="#cbd5e1" font-family="ui-monospace, Consolas, monospace" font-size="10.5">1,531 MB</text>
+
+  <!-- Row 4: Node Server (55 / 64) -->
+  <text x="46" y="376" fill="#e6edf3" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12" font-weight="600">Node Fleet Server</text>
+  <text x="46" y="391" fill="#8b949e" font-family="ui-monospace, Consolas, monospace" font-size="10">local/run.mjs</text>
+  <rect x="166" y="364" width="6" height="13" rx="2" fill="#3b82f6"/>
+  <text x="178" y="375" fill="#93c5fd" font-family="ui-monospace, Consolas, monospace" font-size="10.5">55 MB</text>
+  <rect x="166" y="380" width="7" height="13" rx="2" fill="#475569"/>
+  <text x="179" y="391" fill="#cbd5e1" font-family="ui-monospace, Consolas, monospace" font-size="10.5">64 MB</text>
+
+  <!-- Bottom-Right Top: Shared Disk Footprint -->
+  <rect x="588" y="156" width="504" height="128" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+  <text x="606" y="182" fill="#e6edf3" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="14" font-weight="700">Shared Disk Footprint (local-data/ = 1,364 MB)</text>
+
+  <!-- Segmented bar width=468 starting x=606 (937.67/1364 = 322, 282.16 = 97, 80.91 = 28, 63 = 21) -->
+  <rect x="606" y="198" width="322" height="24" rx="4" fill="#3b82f6"/>
+  <rect x="930" y="198" width="97" height="24" rx="2" fill="#10b981"/>
+  <rect x="1029" y="198" width="26" height="24" rx="2" fill="#f59e0b"/>
+  <rect x="1057" y="198" width="17" height="24" rx="4" fill="#a855f7"/>
+  <text x="767" y="214" text-anchor="middle" fill="#ffffff" font-family="ui-monospace, Consolas, monospace" font-size="11" font-weight="600">android.erofs 937.7 MB (68.7%)</text>
+  <text x="978" y="214" text-anchor="middle" fill="#052e16" font-family="ui-monospace, Consolas, monospace" font-size="10" font-weight="700">282 MB</text>
+
+  <rect x="606" y="236" width="10" height="10" rx="2" fill="#3b82f6"/>
+  <text x="622" y="245" fill="#8b949e" font-family="ui-monospace, Consolas, monospace" font-size="10.5">OS EROFS: 937.7 MB</text>
+  <rect x="780" y="236" width="10" height="10" rx="2" fill="#10b981"/>
+  <text x="796" y="245" fill="#8b949e" font-family="ui-monospace, Consolas, monospace" font-size="10.5">1080p Snapshot: 282.2 MB</text>
+  <rect x="606" y="256" width="10" height="10" rx="2" fill="#f59e0b"/>
+  <text x="622" y="265" fill="#8b949e" font-family="ui-monospace, Consolas, monospace" font-size="10.5">Site Bundles: 80.9 MB</text>
+  <rect x="780" y="256" width="10" height="10" rx="2" fill="#a855f7"/>
+  <text x="796" y="265" fill="#8b949e" font-family="ui-monospace, Consolas, monospace" font-size="10.5">7 Starter APKs: 63.0 MB · resetprop: 0.37 MB</text>
+
+  <!-- Bottom-Right Bottom: Capacity Verdict -->
+  <rect x="588" y="300" width="504" height="144" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+  <rect x="588" y="300" width="4" height="144" rx="2" fill="#f59e0b"/>
+  <text x="606" y="324" fill="#e6edf3" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="14" font-weight="700">Capacity Verdict on 32 GB RAM Host</text>
+
+  <!-- Profile 1 -->
+  <rect x="606" y="338" width="468" height="44" rx="6" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+  <text x="618" y="356" fill="#e6edf3" font-family="ui-monospace, Consolas, monospace" font-size="11.5" font-weight="600">1080p · 2048 MiB · 4 vCPU</text>
+  <text x="618" y="372" fill="#8b949e" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="10.5">~2.91 GB WS / ~4.10 GB commit per phone</text>
+  <rect x="888" y="346" width="174" height="26" rx="4" fill="#1e293b"/>
+  <text x="975" y="363" text-anchor="middle" fill="#fcd34d" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="11" font-weight="700">4–5 smooth · 6–7 max</text>
+
+  <!-- Profile 2 -->
+  <rect x="606" y="390" width="468" height="44" rx="6" fill="#0d1117" stroke="#10b981" stroke-width="1"/>
+  <text x="618" y="408" fill="#e6edf3" font-family="ui-monospace, Consolas, monospace" font-size="11.5" font-weight="600">720p · 1024 MiB · 2 vCPU</text>
+  <text x="618" y="424" fill="#8b949e" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="10.5">~1.6–1.9 GB / phone (anim=0, background/headless)</text>
+  <rect x="888" y="398" width="174" height="26" rx="4" fill="#064e3b"/>
+  <text x="975" y="415" text-anchor="middle" fill="#6ee7b7" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="11" font-weight="700">8–10 phones optimal</text>
+</svg>

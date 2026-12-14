@@ -58,6 +58,12 @@ WebAssembly. The Android port lives in the fork in `./unkernel` (branch `wasmdro
 
 This fork adds a production multi-device local orchestrator, per-device proxy routing, cross-iframe control sync, antidetect identity/property spoofing, and default starter apps on top of upstream `wasmdroid`:
 
+<p align="center">
+  <img src="docs/screenshots/fleet-dashboard.png" width="49%" alt="Wasmdroid Fleet UI showing Sync All mode, Fingerprint Preview for OnePlus 12 (CPH2583), and multi-device controls">
+  <img src="docs/screenshots/fleet-live-audit.png" width="49%" alt="Live running Android 17 phone1 on Fleet with Broadcast Audit log confirming resetprop=/data/local/tmp/resetprop, model=CPH2583, hw=qcom, and tags=release-keys">
+</p>
+<p align="center"><sub>Left: Fleet control panel with Sync All &amp; Antidetect fingerprint preview · Right: Live booted Android 17 guest passing <code>resetprop</code> audit</sub></p>
+
 - **Multi-Device Fleet Dashboard (`/fleet`)**: per-device origin isolation (`http://<deviceId>.localhost:8497`), normalized per-device snapshot restore (~4–5s per device), staggered launch queue, `Unfocused mode` throttling (`active` / `background (500ms)` / `headless`), `anim=0`, and `jitv2=1`.
 - **Per-Device Proxy & Hot-Swap IP**: independent SOCKS5/HTTP proxy per device over `/wisp/<deviceId>/`, strict proxy kill-switch, and live IP rotation without rebooting Android.
 - **Cross-Iframe `Sync All` & `Individual` Control**: click, drag, scroll, type, or use navigation actions on **any** synced device to mirror in real time (`0..1` normalized coordinates + `wasmdroid:ready` handshake), plus Broadcast controls (`Back`, `Home`, `Apps`, `Release Keys`, `Type Text`, `Run Shell`, `Check IPs`).
@@ -74,7 +80,23 @@ node local/run.mjs
 # Open http://127.0.0.1:8497/fleet
 ```
 
+### Fleet Architecture
+
+<p align="center">
+  <img src="docs/diagrams/fleet-architecture.svg" width="100%" alt="Wasmdroid Fleet Architecture: Chrome/Edge multi-iframe host, 1 Shared GPU Process, Local Node Orchestrator, Shared 1.33 GB Store, and Android 17 Guests with per-device proxy exits">
+</p>
+
+### Sync All & Antidetect Pipeline
+
+<p align="center">
+  <img src="docs/diagrams/sync-and-antidetect-flow.svg" width="100%" alt="Cross-Iframe Sync All Loop-Free Pipeline and Host-Cached ARM64 resetprop Provisioning Pipeline">
+</p>
+
 ### Live Benchmark, Storage & Scaling Verdict (2 Running Android 17 Phones)
+
+<p align="center">
+  <img src="docs/diagrams/benchmark-capacity.svg" width="100%" alt="Live 2-device telemetry (6.97 GB WS, 4% CPU, 5.8% UHD 730 iGPU, 1.33 GB disk) and 32 GB RAM scaling verdict">
+</p>
 
 Measured live on **Intel Core i5-14400 (10C/16T) · 31.77 GB RAM · Intel UHD Graphics 730 (2048 MB VRAM)** while running 2 isolated `1080p · 2048 MiB · 4 vCPU` phones in Chrome with `*.localhost:8497` process isolation:
 
@@ -223,6 +245,7 @@ local/      local.sh and serve-local.mjs: a local stand-in for the Worker, the b
             locally), wisp.mjs (its relay), make-release.mjs (its release's files, listed in release.json), plus the fork's
             fleet orchestrator (fleet.html, devices.mjs, antidetect.mjs, resetprop.mjs, starter-apps.mjs, proxy-dialer.mjs,
             and build-local-site.mjs)
+docs/       architecture & telemetry SVG diagrams (docs/diagrams/) and live Fleet screenshots (docs/screenshots/)
 deploy/     r2-put.mjs (upload to R2), wr.sh (wrangler with the token), secrets.sh, upload.sh, smoke.sh
 ```
 

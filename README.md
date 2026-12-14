@@ -54,6 +54,65 @@ Android 17 (LineageOS 24) running entirely in a browser tab: https://wasmdroid.d
 Built on [unkernel](https://github.com/pithings/unkernel) by Pooya Parsa (@pi0): the Linux kernel compiled to
 WebAssembly. The Android port lives in the fork in `./unkernel` (branch `wasmdroid/v3`).
 
+## Fleet Fork (`HTL2910/wasmdroid` · branch `opt/master`)
+
+This fork adds a production multi-device local orchestrator, per-device proxy routing, cross-iframe control sync, antidetect identity/property spoofing, and default starter apps on top of upstream `wasmdroid`:
+
+- **Multi-Device Fleet Dashboard (`/fleet`)**: per-device origin isolation (`http://<deviceId>.localhost:8497`), normalized per-device snapshot restore (~4–5s per device), staggered launch queue, `Unfocused mode` throttling (`active` / `background (500ms)` / `headless`), `anim=0`, and `jitv2=1`.
+- **Per-Device Proxy & Hot-Swap IP**: independent SOCKS5/HTTP proxy per device over `/wisp/<deviceId>/`, strict proxy kill-switch, and live IP rotation without rebooting Android.
+- **Cross-Iframe `Sync All` & `Individual` Control**: click, drag, scroll, type, or use navigation actions on **any** synced device to mirror in real time (`0..1` normalized coordinates + `wasmdroid:ready` handshake), plus Broadcast controls (`Back`, `Home`, `Apps`, `Release Keys`, `Type Text`, `Run Shell`, `Check IPs`).
+- **Antidetect Stealth + Auto-Provisioned ARM64 `resetprop`**: 8+ OEM presets (Pixel, Samsung Galaxy S24 Ultra, OnePlus 12, Xiaomi 14, etc.), deterministic Luhn IMEI/ICCID/MAC/GAID/`android_id`, carrier/timezone/locale/battery spoofing, plus automatic host caching & guest streaming of official Magisk v31.1 ARM64 `resetprop` (`/api/antidetect/resetprop` → `/data/local/tmp/resetprop`) to rewrite read-only `ro.*` and `system`/`vendor`/`product`/`odm`/`system_ext` partition properties live in `/dev/__properties__`.
+- **Default Starter Apps Pack**: 7 official F-Droid/Fossify APKs cached in `local-data/starter-apks/` (Phone, Contacts, Messages, Camera, Music, Recorder, F-Droid) plus custom `.apk` auto-discovery, silently installed via `cmd package install -g -S`.
+
+### Fleet Quickstart
+
+```bash
+git clone --recurse-submodules -b opt/master https://github.com/HTL2910/wasmdroid
+cd wasmdroid
+node local/build-local-site.mjs
+node local/run.mjs
+# Open http://127.0.0.1:8497/fleet
+```
+
+### Live Benchmark, Storage & Scaling Verdict (2 Running Android 17 Phones)
+
+Measured live on **Intel Core i5-14400 (10C/16T) · 31.77 GB RAM · Intel UHD Graphics 730 (2048 MB VRAM)** while running 2 isolated `1080p · 2048 MiB · 4 vCPU` phones in Chrome with `*.localhost:8497` process isolation:
+
+| Component | Working Set (RAM) | Private Commit | Notes |
+| --- | --- | --- | --- |
+| Phone 1 Renderer (`phone1.localhost`) | `2,927 MB` | `4,163 MB` | `1080p · 2048 MiB · 4 vCPU` |
+| Phone 2 Renderer (`phone2.localhost`) | `2,894 MB` | `4,039 MB` | `1080p · 2048 MiB · 4 vCPU` |
+| Shared Chrome GPU Process | `1,090 MB` | `1,531 MB` | Single GPU process shared across fleet |
+| Local Fleet Server (`node local/run.mjs`) | `55 MB` | `64 MB` | HTTP, `/wisp/`, APIs |
+| **Total (2 Phones + Shared GPU + Server)** | **`~6.97 GB`** | **`~9.80 GB`** | Host CPU `4%` · iGPU Engine `5.8%` |
+
+**Local Disk Footprint (`local-data/` shared once across all devices — `1,364.08 MB` ≈ `1.33 GB`):**
+
+| Path | Size | Role |
+| --- | --- | --- |
+| `android-25b3694716302df8.erofs` (+ `.remap.json`) | `937.67 MB` | Read-only Android 17 base OS image |
+| `set-1080-4cpus-home.kwsnap.gz` + `data.kwsparse.gz` | `282.16 MB` | Fast-boot 1080p/4vCPU snapshot (~4–5s restore) |
+| `starter-apks/` (7 official F-Droid APKs) | `62.97 MB` | Cached default phone apps pack |
+| `site/` + `site-opt/` + `wasmdroid-page.zip` | `80.91 MB` | Upstream + optimized local bundles |
+| `tools/resetprop` (Magisk v31.1 ARM64 ELF) | `0.37 MB` | Standalone `resetprop` binary (`384,440` bytes) |
+
+**Capacity Verdict on 32 GB RAM Host:**
+
+| Profile | Per-Phone RAM | Comfortable Capacity | Verdict |
+| --- | --- | --- | --- |
+| `1080p · 2048 MiB · 4 vCPU` (Fast Snapshot) | `~2.91 GB` WS (`~4.10 GB` commit) | **4–5 phones** (everyday multitasking) / **6–7 phones** (dedicated) | **RAM-bound** — `8+` hits Windows commit/pagefile |
+| `720p · 1024 MiB · 2 vCPU` (`anim=0`, `background`/`headless`) | `~1.6–1.9 GB` | **8–10 phones** | Best density for 32 GB RAM; CPU & iGPU still underutilized |
+
+**Live Antidetect Audit (`phone1`, preset `oneplus-12`):**
+
+| Check | Before (`ro.*` unpatched) | After (`/data/local/tmp/resetprop`) | Status |
+| --- | --- | --- | --- |
+| `resetprop` | `MISSING` | `/data/local/tmp/resetprop` | **PASS** |
+| `ro.product.model` | `VirtIO arm64-only` | `CPH2583` | **PASS** |
+| `ro.build.fingerprint` | `VirtIO/lineage_virtio_arm64only/.../test-keys` | `OnePlus/CPH2583/OP5929L1:15/...:user/release-keys` | **PASS** |
+| `ro.hardware` / `ro.kernel.qemu` / `ro.build.tags` | `virtio` / *(empty)* / `test-keys` | `qcom` / `0` / `release-keys` | **PASS** |
+| `android_id` / `adb_enabled` / Battery | `e4b2e598f78c6baf` / `0` / spoofed | `3a9f866b54973e0e` (per-seed) / `0` / `AC=false`, `USB=false` | **PASS** |
+
 ## What you can do
 
 - Start Android 17 in a tab: the phone is ready to touch about 2.6 s after Start.
@@ -161,7 +220,9 @@ site/       build-site.sh builds the page from ./unkernel; assemble-site.mjs pic
 relay/      the private relay: relay.sh and relay.ps1 (served at /relay.sh and /relay.ps1), the Go program they fetch from
             /relay/ (wasmdroid-relay, a Wisp server on 127.0.0.1), build.sh and their tests; see relay/README.md
 local/      local.sh and serve-local.mjs: a local stand-in for the Worker, the bucket and Turnstile; run.mjs (Run it
-            locally), wisp.mjs (its relay) and make-release.mjs (its release's files, listed in release.json)
+            locally), wisp.mjs (its relay), make-release.mjs (its release's files, listed in release.json), plus the fork's
+            fleet orchestrator (fleet.html, devices.mjs, antidetect.mjs, resetprop.mjs, starter-apps.mjs, proxy-dialer.mjs,
+            and build-local-site.mjs)
 deploy/     r2-put.mjs (upload to R2), wr.sh (wrangler with the token), secrets.sh, upload.sh, smoke.sh
 ```
 

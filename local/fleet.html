@@ -571,6 +571,7 @@
     if (jitv2Check.checked) p.set("jitv2", "1");
     if (starterAppsCheck?.checked) p.set("starterApps", "1");
     p.set("present", presentFor(dev.id));
+    p.set("parent", location.origin);
     return `${phoneOriginFor(dev)}/?${p.toString()}`;
   }
 
@@ -613,7 +614,7 @@
       const rt = runtime.get(dev.id);
       postToPhone(dev.id, rt, {
         type: "wasmdroid:sync-role",
-        emit: syncMode === "sync" && dev.id === focusedId && syncedIds.has(dev.id),
+        emit: syncMode === "sync" && syncedIds.has(dev.id),
       });
     }
     updateBroadcastTarget();
@@ -1130,9 +1131,20 @@
         break;
       }
     }
-    if (d.type === "wasmdroid:sync-event") {
+    if (d.type === "wasmdroid:ready") {
+      if (!sourceId) return;
+      const rt = runtime.get(sourceId);
+      if (!rt || rt.state !== "running") return;
+      rt.loaded = true;
+      postToPhone(sourceId, rt, { type: "wasmdroid:present", mode: presentFor(sourceId) });
+      postToPhone(sourceId, rt, {
+        type: "wasmdroid:sync-role",
+        emit: syncMode === "sync" && syncedIds.has(sourceId),
+      });
+      return;
+    } else if (d.type === "wasmdroid:sync-event") {
       if (syncMode !== "sync" || !sourceId || !syncedIds.has(sourceId)) return;
-      if (focusedId !== sourceId) focusDevice(sourceId);
+      if (focusedId !== sourceId && d.event?.action !== "releaseAll") focusDevice(sourceId);
       const followers = [];
       for (const dev of devices) {
         if (dev.id !== sourceId && syncedIds.has(dev.id) && runtime.get(dev.id)?.state === "running") {
@@ -1199,7 +1211,7 @@
   });
   $("btn-bc-audit").addEventListener("click", () => {
     dispatchSyncExec({
-      shell: 'echo "model=$(getprop ro.product.model) aid=$(settings get secure android_id) tz=$(getprop persist.sys.timezone) loc=$(getprop persist.sys.locale) carrier=$(getprop gsm.sim.operator.alpha) host=$(getprop net.hostname) imei=$(getprop persist.sys.antidetect.imei) root=$(settings get global adb_enabled)"',
+      shell: 'echo "model=$(getprop ro.product.model) hw=$(getprop ro.hardware) tags=$(getprop ro.build.tags) fp=$(getprop ro.build.fingerprint) aid=$(settings get secure android_id) tz=$(getprop persist.sys.timezone) loc=$(getprop persist.sys.locale) carrier=$(getprop gsm.sim.operator.alpha) host=$(getprop net.hostname) adb=$(settings get global adb_enabled) resetprop=$(command -v resetprop || ([ -x /data/local/tmp/resetprop ] && echo /data/local/tmp/resetprop) || echo MISSING)"',
     });
   });
   $("btn-bc-starter-apps").addEventListener("click", () => {

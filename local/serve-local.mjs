@@ -30,6 +30,7 @@ import { fileBucket } from "../worker/file-bucket.mjs";
 import { ANTIDETECT_PRESETS } from "./antidetect.mjs";
 import { DEFAULT_DEVICES_PATH, DEVICE_ID_RE, deleteDevice, getDevice, loadDevices, randomizeDeviceFingerprint, upsertDevice, validateDeviceId, validateProxyUrl } from "./devices.mjs";
 import { dialViaProxy } from "./proxy-dialer.mjs";
+import { DEFAULT_RESETPROP_PATH, ensureResetpropBin } from "./resetprop.mjs";
 import { DEFAULT_STARTER_DIR, ensureStarterApk, listStarterApps } from "./starter-apps.mjs";
 import { acceptWisp } from "./wisp.mjs";
 
@@ -182,7 +183,7 @@ async function sharePlain(req, res, port) {
  *   bucket  the Worker's bucket instead of the default one over `sets` and `image`
  *   relayLog(text)  each relay stream's CONNECT or refusal
  */
-export function serveLocal({ site, sets, image, port = 8497, bucket, relayLog, devicesFile = process.env.DEVICES_FILE || DEFAULT_DEVICES_PATH, starterAppsDir = process.env.STARTER_APPS_DIR || DEFAULT_STARTER_DIR } = {}) {
+export function serveLocal({ site, sets, image, port = 8497, bucket, relayLog, devicesFile = process.env.DEVICES_FILE || DEFAULT_DEVICES_PATH, starterAppsDir = process.env.STARTER_APPS_DIR || DEFAULT_STARTER_DIR, resetpropBin = process.env.RESETPROP_BIN || DEFAULT_RESETPROP_PATH } = {}) {
 	const SITE = path.resolve(site);
 	const env = { BUCKET: bucket ?? fileBucket(localFileFor(path.resolve(image), path.resolve(sets))), COOKIE_KEY };
 	const log = [];
@@ -260,6 +261,24 @@ export function serveLocal({ site, sets, image, port = 8497, bucket, relayLog, d
 					return reply(res, 200, req.method === "HEAD" ? undefined : JSON.stringify({ ok: true, presets: ANTIDETECT_PRESETS }) + "\n", "application/json", crossHeaders);
 				}
 				return reply(res, 405, JSON.stringify({ ok: false, error: "method not allowed" }) + "\n", "application/json", { allow: "GET, HEAD" });
+			}
+
+			if (pathname === "/api/antidetect/resetprop") {
+				if (req.method !== "GET" && req.method !== "HEAD") {
+					return reply(res, 405, JSON.stringify({ ok: false, error: "method not allowed" }) + "\n", "application/json", { ...crossHeaders, allow: "GET, HEAD" });
+				}
+				const { filePath, size } = await ensureResetpropBin(resetpropBin);
+				res.writeHead(200, {
+					...ISOLATION,
+					...MARK,
+					...crossHeaders,
+					"content-type": "application/octet-stream",
+					"content-length": size,
+					"cache-control": "public, max-age=3600",
+				});
+				if (req.method === "HEAD") return res.end();
+				createReadStream(filePath).pipe(res);
+				return;
 			}
 
 			if (pathname === "/api/devices") {
@@ -643,7 +662,7 @@ export function serveLocal({ site, sets, image, port = 8497, bucket, relayLog, d
 			}
 			if (url.pathname === "/fleet" || url.pathname === "/fleet.html") return sendFleet(req, res);
 			if (url.pathname === "/api/starter-apps" || url.pathname.startsWith("/api/starter-apps/")) return await handleStarterAppsApi(req, res, url.pathname);
-			if (url.pathname === "/api/antidetect/presets" || url.pathname === "/api/devices" || url.pathname.startsWith("/api/devices/")) return await handleDevicesApi(req, res, url.pathname);
+			if (url.pathname.startsWith("/api/antidetect/") || url.pathname === "/api/devices" || url.pathname.startsWith("/api/devices/")) return await handleDevicesApi(req, res, url.pathname);
 			if (url.pathname.startsWith("/share/")) return await sharePlain(req, res, port);
 			if (url.pathname === "/session" || url.pathname.startsWith("/lineage/") || url.pathname.startsWith("/files/")) return await sendWorker(req, res, url);
 			sendStatic(req, res, url.pathname);

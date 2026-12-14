@@ -28,8 +28,10 @@ import worker, { roomOf, shareRefusal } from "../worker/worker.mjs";
 import { Room, STALL_MS } from "../worker/share-room.mjs";
 import { fileBucket } from "../worker/file-bucket.mjs";
 import { ANTIDETECT_PRESETS } from "./antidetect.mjs";
+import { evaluateDeepAudit } from "./audit-score.mjs";
 import { DEFAULT_DEVICES_PATH, DEVICE_ID_RE, deleteDevice, getDevice, loadDevices, randomizeDeviceFingerprint, upsertDevice, validateDeviceId, validateProxyUrl } from "./devices.mjs";
 import { dialViaProxy } from "./proxy-dialer.mjs";
+import { geoProfileForCountry, lookupProxyGeo } from "./proxy-geo.mjs";
 import { DEFAULT_RESETPROP_PATH, ensureResetpropBin } from "./resetprop.mjs";
 import { DEFAULT_STARTER_DIR, ensureStarterApk, listStarterApps } from "./starter-apps.mjs";
 import { acceptWisp } from "./wisp.mjs";
@@ -183,7 +185,7 @@ async function sharePlain(req, res, port) {
  *   bucket  the Worker's bucket instead of the default one over `sets` and `image`
  *   relayLog(text)  each relay stream's CONNECT or refusal
  */
-export function serveLocal({ site, sets, image, port = 8497, bucket, relayLog, devicesFile = process.env.DEVICES_FILE || DEFAULT_DEVICES_PATH, starterAppsDir = process.env.STARTER_APPS_DIR || DEFAULT_STARTER_DIR, resetpropBin = process.env.RESETPROP_BIN || DEFAULT_RESETPROP_PATH } = {}) {
+export function serveLocal({ site, sets, image, port = 8497, bucket, relayLog, devicesFile = process.env.DEVICES_FILE || DEFAULT_DEVICES_PATH, starterAppsDir = process.env.STARTER_APPS_DIR || DEFAULT_STARTER_DIR, resetpropBin = process.env.RESETPROP_BIN || DEFAULT_RESETPROP_PATH, lookupGeo = lookupProxyGeo } = {}) {
 	const SITE = path.resolve(site);
 	const env = { BUCKET: bucket ?? fileBucket(localFileFor(path.resolve(image), path.resolve(sets))), COOKIE_KEY };
 	const log = [];
@@ -260,7 +262,7 @@ export function serveLocal({ site, sets, image, port = 8497, bucket, relayLog, d
 				if (req.method === "GET" || req.method === "HEAD") {
 					return reply(res, 200, req.method === "HEAD" ? undefined : JSON.stringify({ ok: true, presets: ANTIDETECT_PRESETS }) + "\n", "application/json", crossHeaders);
 				}
-				return reply(res, 405, JSON.stringify({ ok: false, error: "method not allowed" }) + "\n", "application/json", { allow: "GET, HEAD" });
+				return reply(res, 405, JSON.stringify({ ok: false, error: "method not allowed" }) + "\n", "application/json", { ...crossHeaders, allow: "GET, HEAD" });
 			}
 
 			if (pathname === "/api/antidetect/resetprop") {
@@ -284,20 +286,20 @@ export function serveLocal({ site, sets, image, port = 8497, bucket, relayLog, d
 			if (pathname === "/api/devices") {
 				if (req.method === "GET" || req.method === "HEAD") {
 					const devices = loadDevices(devicesFile);
-					return reply(res, 200, req.method === "HEAD" ? undefined : JSON.stringify({ ok: true, devices }) + "\n", "application/json");
+					return reply(res, 200, req.method === "HEAD" ? undefined : JSON.stringify({ ok: true, devices }) + "\n", "application/json", crossHeaders);
 				}
 				if (req.method === "POST") {
 					const body = await readJsonBody(req);
 					const device = upsertDevice(body, devicesFile);
-					return reply(res, 200, JSON.stringify({ ok: true, device }) + "\n", "application/json");
+					return reply(res, 200, JSON.stringify({ ok: true, device }) + "\n", "application/json", crossHeaders);
 				}
-				return reply(res, 405, JSON.stringify({ ok: false, error: "method not allowed" }) + "\n", "application/json", { allow: "GET, HEAD, POST" });
+				return reply(res, 405, JSON.stringify({ ok: false, error: "method not allowed" }) + "\n", "application/json", { ...crossHeaders, allow: "GET, HEAD, POST" });
 			}
 
 			const antidetectMatch = /^\/api\/devices\/([^/]+)\/antidetect$/.exec(pathname);
 			if (antidetectMatch) {
 				if (req.method !== "GET" && req.method !== "HEAD") {
-					return reply(res, 405, JSON.stringify({ ok: false, error: "method not allowed" }) + "\n", "application/json", { allow: "GET, HEAD" });
+					return reply(res, 405, JSON.stringify({ ok: false, error: "method not allowed" }) + "\n", "application/json", { ...crossHeaders, allow: "GET, HEAD" });
 				}
 				const id = validateDeviceId(decodeURIComponent(antidetectMatch[1]));
 				const device = getDevice(id, devicesFile);
@@ -316,7 +318,7 @@ export function serveLocal({ site, sets, image, port = 8497, bucket, relayLog, d
 			const randomizeMatch = /^\/api\/devices\/([^/]+)\/randomize-fingerprint$/.exec(pathname);
 			if (randomizeMatch) {
 				if (req.method !== "POST") {
-					return reply(res, 405, JSON.stringify({ ok: false, error: "method not allowed" }) + "\n", "application/json", { allow: "POST" });
+					return reply(res, 405, JSON.stringify({ ok: false, error: "method not allowed" }) + "\n", "application/json", { ...crossHeaders, allow: "POST" });
 				}
 				const id = validateDeviceId(decodeURIComponent(randomizeMatch[1]));
 				const body = await readJsonBody(req);
@@ -330,22 +332,74 @@ export function serveLocal({ site, sets, image, port = 8497, bucket, relayLog, d
 			const rotateMatch = /^\/api\/devices\/([^/]+)\/rotate-ip$/.exec(pathname);
 			if (rotateMatch) {
 				if (req.method !== "POST") {
-					return reply(res, 405, JSON.stringify({ ok: false, error: "method not allowed" }) + "\n", "application/json", { allow: "POST" });
+					return reply(res, 405, JSON.stringify({ ok: false, error: "method not allowed" }) + "\n", "application/json", { ...crossHeaders, allow: "POST" });
 				}
 				const id = validateDeviceId(decodeURIComponent(rotateMatch[1]));
 				const existing = getDevice(id, devicesFile);
 				if (!existing) {
-					return reply(res, 404, JSON.stringify({ ok: false, error: "device not found" }) + "\n", "application/json");
+					return reply(res, 404, JSON.stringify({ ok: false, error: "device not found" }) + "\n", "application/json", crossHeaders);
 				}
 				const body = await readJsonBody(req);
 				const rawProxy = body.proxy ?? body.proxyUrl;
 				if (typeof rawProxy !== "string") {
-					return reply(res, 400, JSON.stringify({ ok: false, error: "proxy string required" }) + "\n", "application/json");
+					return reply(res, 400, JSON.stringify({ ok: false, error: "proxy string required" }) + "\n", "application/json", crossHeaders);
 				}
 				const proxy = validateProxyUrl(rawProxy);
 				const device = upsertDevice({ ...existing, proxy }, devicesFile);
 				const closedSockets = closeDeviceWisp(id);
-				return reply(res, 200, JSON.stringify({ ok: true, device, closedSockets }) + "\n", "application/json");
+				return reply(res, 200, JSON.stringify({ ok: true, device, closedSockets }) + "\n", "application/json", crossHeaders);
+			}
+
+			const syncGeoMatch = /^\/api\/devices\/([^/]+)\/sync-geo$/.exec(pathname);
+			if (syncGeoMatch) {
+				if (req.method !== "POST") {
+					return reply(res, 405, JSON.stringify({ ok: false, error: "method not allowed" }) + "\n", "application/json", { ...crossHeaders, allow: "POST" });
+				}
+				const id = validateDeviceId(decodeURIComponent(syncGeoMatch[1]));
+				const existing = getDevice(id, devicesFile);
+				if (!existing) {
+					return reply(res, 404, JSON.stringify({ ok: false, error: "device not found" }) + "\n", "application/json", crossHeaders);
+				}
+				const geo = await lookupGeo(existing.proxy, { strictProxy: Boolean(existing.strictProxy) });
+				if (!geo?.ok) {
+					const errStatus = !existing.proxy && existing.strictProxy ? 400 : 502;
+					return reply(res, errStatus, JSON.stringify({ ok: false, error: geo?.error || "geo lookup failed" }) + "\n", "application/json", crossHeaders);
+				}
+				const suggested = geo.suggested ?? geoProfileForCountry(geo.countryCode, geo.timezone);
+				const nextTimezone = typeof geo.timezone === "string" && geo.timezone.trim()
+					? geo.timezone.trim()
+					: (suggested.timezone || existing.timezone);
+				const device = upsertDevice({
+					...existing,
+					timezone: nextTimezone,
+					antidetect: {
+						...existing.antidetect,
+						...(suggested.locale ? { locale: suggested.locale } : {}),
+						...(suggested.carrier ? { carrier: suggested.carrier } : {}),
+						...(suggested.mccMnc ? { mccMnc: suggested.mccMnc } : {}),
+						...(suggested.countryIso ? { countryIso: suggested.countryIso } : {}),
+					},
+				}, devicesFile);
+				return reply(res, 200, JSON.stringify({ ok: true, geo, device }) + "\n", "application/json", crossHeaders);
+			}
+
+			const auditScoreMatch = /^\/api\/devices\/([^/]+)\/audit-score$/.exec(pathname);
+			if (auditScoreMatch) {
+				if (req.method !== "POST") {
+					return reply(res, 405, JSON.stringify({ ok: false, error: "method not allowed" }) + "\n", "application/json", { ...crossHeaders, allow: "POST" });
+				}
+				const id = validateDeviceId(decodeURIComponent(auditScoreMatch[1]));
+				const device = getDevice(id, devicesFile);
+				if (!device) {
+					return reply(res, 404, JSON.stringify({ ok: false, error: "device not found" }) + "\n", "application/json", crossHeaders);
+				}
+				const body = await readJsonBody(req);
+				if (!body || typeof body.audit !== "object" || body.audit === null || Array.isArray(body.audit)) {
+					return reply(res, 400, JSON.stringify({ ok: false, error: "audit object required" }) + "\n", "application/json", crossHeaders);
+				}
+				const liveGeo = body.liveGeo && typeof body.liveGeo === "object" && !Array.isArray(body.liveGeo) ? body.liveGeo : null;
+				const result = evaluateDeepAudit(device, body.audit, liveGeo);
+				return reply(res, 200, JSON.stringify({ ok: true, id, ...result }) + "\n", "application/json", crossHeaders);
 			}
 
 			const itemMatch = /^\/api\/devices\/([^/]+)$/.exec(pathname);
@@ -354,25 +408,25 @@ export function serveLocal({ site, sets, image, port = 8497, bucket, relayLog, d
 				if (req.method === "GET" || req.method === "HEAD") {
 					const device = getDevice(id, devicesFile);
 					if (!device) {
-						return reply(res, 404, req.method === "HEAD" ? undefined : JSON.stringify({ ok: false, error: "device not found" }) + "\n", "application/json");
+						return reply(res, 404, req.method === "HEAD" ? undefined : JSON.stringify({ ok: false, error: "device not found" }) + "\n", "application/json", crossHeaders);
 					}
-					return reply(res, 200, req.method === "HEAD" ? undefined : JSON.stringify({ ok: true, device }) + "\n", "application/json");
+					return reply(res, 200, req.method === "HEAD" ? undefined : JSON.stringify({ ok: true, device }) + "\n", "application/json", crossHeaders);
 				}
 				if (req.method === "DELETE") {
 					const deleted = deleteDevice(id, devicesFile);
 					if (!deleted) {
-						return reply(res, 404, JSON.stringify({ ok: false, error: "device not found" }) + "\n", "application/json");
+						return reply(res, 404, JSON.stringify({ ok: false, error: "device not found" }) + "\n", "application/json", crossHeaders);
 					}
 					const closedSockets = closeDeviceWisp(id);
-					return reply(res, 200, JSON.stringify({ ok: true, deleted: true, id, closedSockets }) + "\n", "application/json");
+					return reply(res, 200, JSON.stringify({ ok: true, deleted: true, id, closedSockets }) + "\n", "application/json", crossHeaders);
 				}
-				return reply(res, 405, JSON.stringify({ ok: false, error: "method not allowed" }) + "\n", "application/json", { allow: "GET, HEAD, DELETE" });
+				return reply(res, 405, JSON.stringify({ ok: false, error: "method not allowed" }) + "\n", "application/json", { ...crossHeaders, allow: "GET, HEAD, DELETE" });
 			}
 
-			return reply(res, 404, JSON.stringify({ ok: false, error: "not found" }) + "\n", "application/json");
+			return reply(res, 404, JSON.stringify({ ok: false, error: "not found" }) + "\n", "application/json", crossHeaders);
 		} catch (err) {
 			const status = err?.status ?? (err?.code === "EINVAL" ? 400 : 500);
-			return reply(res, status, JSON.stringify({ ok: false, error: err?.message ?? "error" }) + "\n", "application/json");
+			return reply(res, status, JSON.stringify({ ok: false, error: err?.message ?? "error" }) + "\n", "application/json", crossHeaders);
 		}
 	}
 

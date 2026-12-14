@@ -338,3 +338,204 @@ test("serve-local.mjs exposes /api/antidetect/presets, /api/devices/:id/antidete
 	const randMissing = await fetch(`${ORIGIN}/api/devices/nope/randomize-fingerprint`, { method: "POST" });
 	assert.equal(randMissing.status, 404);
 });
+
+test("serve-local.mjs exposes POST /api/devices/:id/audit-score and POST /api/devices/:id/sync-geo with CORP/CORS", async () => {
+	const geoDevicesFile = path.join(dir, "geo-devices.json");
+	const mockGeoResponses = new Map();
+	const geoServer = await serveLocal({
+		site: dir,
+		sets: dir,
+		image: path.join(dir, "none.erofs"),
+		port: 0,
+		devicesFile: geoDevicesFile,
+		lookupGeo: async (proxyUrl, opts) => {
+			if (!proxyUrl && opts?.strictProxy) {
+				return { ok: false, error: "Strict Kill-Switch requires a proxy URL" };
+			}
+			if (mockGeoResponses.has(proxyUrl)) {
+				return mockGeoResponses.get(proxyUrl);
+			}
+			return { ok: false, error: "proxy connect failed" };
+		},
+	});
+	const gPort = geoServer.address().port;
+	const gOrigin = `http://127.0.0.1:${gPort}`;
+
+	try {
+		// Create two devices: one strictProxy with empty proxy, one with proxy
+		const createStrictRes = await fetch(`${gOrigin}/api/devices`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({
+				id: "geo-strict",
+				name: "Strict Empty",
+				proxy: "",
+				strictProxy: true,
+				timezone: "America/New_York",
+				antidetect: { preset: "oneplus-12" },
+			}),
+		});
+		assert.equal(createStrictRes.status, 200);
+
+		const createProxyRes = await fetch(`${gOrigin}/api/devices`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({
+				id: "geo-phone",
+				name: "Geo Phone",
+				proxy: "socks5://127.0.0.1:1080",
+				strictProxy: true,
+				timezone: "America/New_York",
+				antidetect: { preset: "pixel-9-pro" },
+			}),
+		});
+		assert.equal(createProxyRes.status, 200);
+		const origPhone = (await createProxyRes.json()).device;
+
+		// 1. POST /api/devices/:id/audit-score: 405, 404, 400, 200 + crossHeaders
+		const audit405 = await rawHttpRequest(gPort, "GET", "/api/devices/geo-phone/audit-score", {
+			Host: `geo-phone.localhost:${gPort}`,
+			Origin: `http://geo-phone.localhost:${gPort}`,
+		});
+		assert.equal(audit405.status, 405);
+		assert.equal(audit405.headers.allow, "POST");
+		assert.equal(audit405.headers["cross-origin-resource-policy"], "cross-origin");
+		assert.equal(audit405.headers["access-control-allow-origin"], `http://geo-phone.localhost:${gPort}`);
+
+		const audit404 = await fetch(`${gOrigin}/api/devices/missing-dev/audit-score`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ audit: {} }),
+		});
+		assert.equal(audit404.status, 404);
+		assert.equal(audit404.headers.get("cross-origin-resource-policy"), "cross-origin");
+
+		const auditBadBody = await fetch(`${gOrigin}/api/devices/geo-phone/audit-score`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ audit: "not-an-object" }),
+		});
+		assert.equal(auditBadBody.status, 400);
+		assert.equal(auditBadBody.headers.get("cross-origin-resource-policy"), "cross-origin");
+
+		const auditBadJson = await fetch(`${gOrigin}/api/devices/geo-phone/audit-score`, {
+			method: "POST",
+			headers: { "content-type": "application/json", Origin: `http://geo-phone.localhost:${gPort}` },
+			body: "{broken-json",
+		});
+		assert.equal(auditBadJson.status, 400);
+		assert.equal(auditBadJson.headers.get("cross-origin-resource-policy"), "cross-origin");
+		assert.equal(auditBadJson.headers.get("access-control-allow-origin"), `http://geo-phone.localhost:${gPort}`);
+
+		const audit200Res = await fetch(`${gOrigin}/api/devices/geo-phone/audit-score`, {
+			method: "POST",
+			headers: {
+				"content-type": "application/json",
+				Origin: `http://geo-phone.localhost:${gPort}`,
+			},
+			body: JSON.stringify({
+				audit: {
+					resetprop: "/data/local/tmp/resetprop",
+					model: origPhone.antidetect.model,
+					brand: origPhone.antidetect.brand,
+					hardware: origPhone.antidetect.hardware,
+					fingerprint: origPhone.antidetect.buildFingerprint,
+					build_display: origPhone.antidetect.buildDisplay,
+					tags: "release-keys",
+					debuggable: "0",
+					qemu: "0",
+					android_id: origPhone.antidetect.androidId,
+					adb_enabled: "0",
+					carrier: origPhone.antidetect.carrier,
+					locale: origPhone.antidetect.locale,
+					mcc_mnc: origPhone.antidetect.mccMnc,
+					battery_ac: "false",
+					battery_usb: "false",
+					timezone: "America/New_York",
+				},
+			}),
+		});
+		assert.equal(audit200Res.status, 200);
+		assert.equal(audit200Res.headers.get("cross-origin-resource-policy"), "cross-origin");
+		assert.equal(audit200Res.headers.get("access-control-allow-origin"), `http://geo-phone.localhost:${gPort}`);
+		assert.equal(audit200Res.headers.get("vary"), "Origin");
+		const audit200 = await audit200Res.json();
+		assert.equal(audit200.ok, true);
+		assert.equal(audit200.id, "geo-phone");
+		assert.equal(audit200.score, 100);
+		assert.equal(audit200.maxScore, 100);
+		assert.equal(audit200.verdict, "PASS");
+		assert.equal(audit200.checks.length, 8);
+
+		// 2. POST /api/devices/:id/sync-geo: 405, 404, 400 (strictProxy empty), 502 (failing proxy), 200 (updates geo without changing identity)
+		const sync405 = await rawHttpRequest(gPort, "GET", "/api/devices/geo-phone/sync-geo", {
+			Host: `127.0.0.1:${gPort}`,
+			Origin: `http://geo-phone.localhost:${gPort}`,
+		});
+		assert.equal(sync405.status, 405);
+		assert.equal(sync405.headers.allow, "POST");
+		assert.equal(sync405.headers["cross-origin-resource-policy"], "cross-origin");
+
+		const sync404 = await fetch(`${gOrigin}/api/devices/missing-dev/sync-geo`, { method: "POST" });
+		assert.equal(sync404.status, 404);
+		assert.equal(sync404.headers.get("cross-origin-resource-policy"), "cross-origin");
+
+		const sync400 = await fetch(`${gOrigin}/api/devices/geo-strict/sync-geo`, { method: "POST" });
+		assert.equal(sync400.status, 400);
+		assert.equal(sync400.headers.get("cross-origin-resource-policy"), "cross-origin");
+		const sync400Json = await sync400.json();
+		assert.equal(sync400Json.ok, false);
+		assert.match(sync400Json.error, /proxy/i);
+
+		const sync502 = await fetch(`${gOrigin}/api/devices/geo-phone/sync-geo`, { method: "POST" });
+		assert.equal(sync502.status, 502);
+		assert.equal(sync502.headers.get("cross-origin-resource-policy"), "cross-origin");
+		const sync502Json = await sync502.json();
+		assert.equal(sync502Json.ok, false);
+
+		mockGeoResponses.set("socks5://127.0.0.1:1080", {
+			ok: true,
+			ip: "14.161.10.20",
+			countryCode: "VN",
+			timezone: "Asia/Ho_Chi_Minh",
+			city: "Ho Chi Minh City",
+			suggested: {
+				timezone: "Asia/Ho_Chi_Minh",
+				countryIso: "vn",
+				locale: "vi-VN",
+				carrier: "Viettel",
+				mccMnc: "45204",
+			},
+		});
+		const sync200Res = await fetch(`${gOrigin}/api/devices/geo-phone/sync-geo`, {
+			method: "POST",
+			headers: { Origin: `http://geo-phone.localhost:${gPort}` },
+		});
+		assert.equal(sync200Res.status, 200);
+		assert.equal(sync200Res.headers.get("cross-origin-resource-policy"), "cross-origin");
+		assert.equal(sync200Res.headers.get("access-control-allow-origin"), `http://geo-phone.localhost:${gPort}`);
+		const sync200 = await sync200Res.json();
+		assert.equal(sync200.ok, true);
+		assert.equal(sync200.geo.countryCode, "VN");
+		assert.equal(sync200.device.timezone, "Asia/Ho_Chi_Minh");
+		assert.equal(sync200.device.antidetect.locale, "vi-VN");
+		assert.equal(sync200.device.antidetect.carrier, "Viettel");
+		assert.equal(sync200.device.antidetect.mccMnc, "45204");
+		assert.equal(sync200.device.antidetect.countryIso, "vn");
+		// Core identity fields must remain unchanged
+		assert.equal(sync200.device.antidetect.fingerprintSeed, origPhone.antidetect.fingerprintSeed);
+		assert.equal(sync200.device.antidetect.model, origPhone.antidetect.model);
+		assert.equal(sync200.device.antidetect.imei, origPhone.antidetect.imei);
+		assert.equal(sync200.device.antidetect.androidId, origPhone.antidetect.androidId);
+		assert.equal(sync200.device.mac, origPhone.mac);
+
+		// Verify persisted to disk
+		const persisted = getDevice("geo-phone", geoDevicesFile);
+		assert.equal(persisted.timezone, "Asia/Ho_Chi_Minh");
+		assert.equal(persisted.antidetect.carrier, "Viettel");
+		assert.equal(persisted.antidetect.androidId, origPhone.antidetect.androidId);
+	} finally {
+		geoServer.closeAllConnections();
+		geoServer.close();
+	}
+});
